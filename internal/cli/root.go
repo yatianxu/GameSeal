@@ -390,6 +390,10 @@ func uiCmd(stdout, stderr io.Writer, wrap wrapper) *cobra.Command {
 		Short: "Start the offline local Web UI on 127.0.0.1 (auto-opens browser, logs startup & errors)",
 		Args:  cobra.NoArgs,
 		RunE: wrap("ui", func(g *globals, _ []string) (result, error) {
+			st, serr := os.Stat(g.dir)
+			if serr != nil || !st.IsDir() {
+				return result{}, exitcode.New(exitcode.Usage, fmt.Errorf("project directory %q does not exist (pass an existing path with -C <dir>, or omit -C to use the current directory)", g.dir))
+			}
 			if logFile == "" {
 				logFile = server.DefaultLogFilePath()
 			}
