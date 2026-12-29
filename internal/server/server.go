@@ -44,9 +44,10 @@ import (
 // HeaderToken is the required authentication header for all /api/v1/* routes.
 const HeaderToken = "X-GameSeal-Token" //nolint:gosec // header name, not a credential
 
-// REST API endpoints specified in PRD §6.
+// REST API endpoints specified in PRD §6 + diagnostics & quick-init.
 const (
 	RouteStatus           = "/api/v1/status"
+	RouteInit             = "/api/v1/init"
 	RouteConfig           = "/api/v1/config"
 	RouteStagingApply     = "/api/v1/staging/apply"
 	RouteStagingRestore   = "/api/v1/staging/restore"
@@ -55,7 +56,19 @@ const (
 	RouteSeals            = "/api/v1/seals"
 	RouteSealsInspect     = "/api/v1/seals/inspect"
 	RouteForensicsVerify  = "/api/v1/forensics/verify"
+	RouteLogs             = "/api/v1/logs"
+	RouteClientLog        = "/api/v1/logs/client"
 )
+
+// Options configures the local Web UI server.
+type Options struct {
+	// Port specifies the loopback TCP port (0 = random free port, default).
+	Port int
+	// LogWriter mirrors structured server/API logs to terminal when non-nil.
+	LogWriter io.Writer
+	// LogFile writes persistent logs outside the project tree when non-empty.
+	LogFile string
+}
 
 // Server serves the offline local Web UI and REST API over loopback only.
 type Server struct {
@@ -64,37 +77,57 @@ type Server struct {
 	addr       string
 	httpServer *http.Server
 	listener   net.Listener
+	logger     *EventLogger
 }
 
 // New creates a local server bound to 127.0.0.1 on a random free port with a
 // fresh 128-bit session token (PRD §6).
 func New(projectDir string) (*Server, error) {
+	return NewWithOptions(projectDir, Options{})
+}
+
+// NewWithOptions creates a loopback-only local server with optional port & logging.
+func NewWithOptions(projectDir string, opts Options) (*Server, error) {
+	absDir, err := filepath.Abs(projectDir)
+	if err == nil {
+		projectDir = absDir
+	}
+	if opts.Port < 0 || opts.Port > 65535 {
+		return nil, fmt.Errorf("invalid port %d (must be 0..65535)", opts.Port)
+	}
+
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, fmt.Errorf("generate session token: %w", err)
 	}
 	token := hex.EncodeToString(raw[:])
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	bindAddr := fmt.Sprintf("127.0.0.1:%d", opts.Port)
+	ln, err := net.Listen("tcp", bindAddr)
 	if err != nil {
-		return nil, fmt.Errorf("listen 127.0.0.1:0: %w", err)
+		return nil, fmt.Errorf("listen %s: %w", bindAddr, err)
 	}
+
+	logger := NewEventLogger(opts.LogWriter, opts.LogFile)
 
 	s := &Server{
 		projectDir: projectDir,
 		token:      token,
 		addr:       ln.Addr().String(),
 		listener:   ln,
+		logger:     logger,
 	}
 	handler, err := s.routes()
 	if err != nil {
 		_ = ln.Close()
+		_ = logger.Close()
 		return nil, err
 	}
 	s.httpServer = &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	s.logger.Log("info", "server", "GameSeal local Web UI initialized", fmt.Sprintf("addr=http://%s project=%s", s.addr, s.projectDir))
 	return s, nil
 }
 
@@ -109,18 +142,31 @@ func (s *Server) SessionURL() string {
 // Token returns the session token (for tests and CLI startup handoff only).
 func (s *Server) Token() string { return s.token }
 
+// Logger returns the server's structured EventLogger.
+func (s *Server) Logger() *EventLogger { return s.logger }
+
+// LogFile returns the active persistent log file path (or empty string).
+func (s *Server) LogFile() string { return s.logger.FilePath() }
+
 // Serve runs the HTTP server until Shutdown is called.
 func (s *Server) Serve() error {
+	s.logger.Log("info", "server", "HTTP listener started", "bind=127.0.0.1 (loopback-only)")
 	err := s.httpServer.Serve(s.listener)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
+	if err != nil {
+		s.logger.Log("error", "server", "HTTP server stopped with error", err.Error())
+	}
 	return err
 }
 
-// Shutdown gracefully stops the HTTP server.
+// Shutdown gracefully stops the HTTP server and closes the log file.
 func (s *Server) Shutdown(ctx context.Context) error {
-	return s.httpServer.Shutdown(ctx)
+	s.logger.Log("info", "server", "Shutting down GameSeal Web UI", "")
+	err := s.httpServer.Shutdown(ctx)
+	_ = s.logger.Close()
+	return err
 }
 
 func (s *Server) routes() (http.Handler, error) {
@@ -133,6 +179,7 @@ func (s *Server) routes() (http.Handler, error) {
 
 	api := http.NewServeMux()
 	api.HandleFunc("GET "+RouteStatus, s.handleStatus)
+	api.HandleFunc("POST "+RouteInit, s.handleInit)
 	api.HandleFunc("GET "+RouteConfig, s.handleGetConfig)
 	api.HandleFunc("PUT "+RouteConfig, s.handlePutConfig)
 	api.HandleFunc("POST "+RouteStagingApply, s.handleStagingApply)
@@ -142,8 +189,11 @@ func (s *Server) routes() (http.Handler, error) {
 	api.HandleFunc("GET "+RouteSeals, s.handleListSeals)
 	api.HandleFunc("POST "+RouteSealsInspect, s.handleInspectSeal)
 	api.HandleFunc("POST "+RouteForensicsVerify, s.handleForensicsVerify)
+	api.HandleFunc("GET "+RouteLogs, s.handleGetLogs)
+	api.HandleFunc("DELETE "+RouteLogs, s.handleClearLogs)
+	api.HandleFunc("POST "+RouteClientLog, s.handleClientLog)
 
-	mux.Handle("/api/v1/", s.securityMiddleware(api))
+	mux.Handle("/api/v1/", s.securityMiddleware(s.requestLogMiddleware(api)))
 	return s.hostGuard(mux), nil
 }
 
@@ -154,6 +204,7 @@ func (s *Server) hostGuard(next http.Handler) http.Handler {
 	allowed2 := "localhost:" + port
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != allowed1 && r.Host != allowed2 {
+			s.logger.Log("warn", "security", "Rejected request with forbidden Host header", fmt.Sprintf("host=%q path=%s", r.Host, r.URL.Path))
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
@@ -172,17 +223,64 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 		if origin := r.Header.Get("Origin"); origin != "" {
 			u, err := url.Parse(origin)
 			if err != nil || !allowedOrigins[u.Scheme+"://"+u.Host] {
+				s.logger.Log("warn", "security", "Rejected API request with forbidden Origin", fmt.Sprintf("origin=%q path=%s", origin, r.URL.Path))
 				http.Error(w, "forbidden origin", http.StatusForbidden)
 				return
 			}
 		}
 		got := r.Header.Get(HeaderToken)
 		if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
+			s.logger.Log("warn", "security", "Rejected unauthorized API request", fmt.Sprintf("method=%s path=%s", r.Method, r.URL.Path))
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r)
+	})
+}
+
+type statusCaptureWriter struct {
+	http.ResponseWriter
+	status int
+	errBuf bytes.Buffer
+}
+
+func (w *statusCaptureWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusCaptureWriter) Write(p []byte) (int, error) {
+	if w.status >= 400 && w.errBuf.Len() < 512 {
+		w.errBuf.Write(p)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (s *Server) requestLogMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		cw := &statusCaptureWriter{ResponseWriter: w, status: http.StatusOK}
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.logger.Log("error", "api", fmt.Sprintf("PANIC %s %s", r.Method, r.URL.Path), fmt.Sprint(rec))
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server panic"})
+			}
+		}()
+		next.ServeHTTP(cw, r)
+		// Avoid recursive noise when polling /api/v1/logs.
+		if r.URL.Path == RouteLogs && r.Method == http.MethodGet && cw.status < 400 {
+			return
+		}
+		dur := time.Since(start).Milliseconds()
+		detail := fmt.Sprintf("status=%d duration=%dms", cw.status, dur)
+		if cw.status >= 500 {
+			s.logger.Log("error", "api", fmt.Sprintf("%s %s", r.Method, r.URL.Path), detail+" body="+strings.TrimSpace(cw.errBuf.String()))
+		} else if cw.status >= 400 {
+			s.logger.Log("warn", "api", fmt.Sprintf("%s %s", r.Method, r.URL.Path), detail+" body="+strings.TrimSpace(cw.errBuf.String()))
+		} else {
+			s.logger.Log("info", "api", fmt.Sprintf("%s %s", r.Method, r.URL.Path), detail)
+		}
 	})
 }
 
@@ -196,10 +294,14 @@ type StatusResponse struct {
 	KeyFingerprint string         `json:"key_fingerprint,omitempty"`
 	Staging        staging.Status `json:"staging"`
 	SealCount      int            `json:"seal_count"`
+	LogFile        string         `json:"log_file,omitempty"`
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
-	resp := StatusResponse{ProjectDir: s.projectDir}
+	resp := StatusResponse{
+		ProjectDir: s.projectDir,
+		LogFile:    s.LogFile(),
+	}
 	var evDir string
 	if cfg, err := config.Load(s.projectDir); err == nil {
 		resp.ConfigLoaded = true
@@ -216,6 +318,27 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	resp.SealCount = len(s.findSealFiles(evDir))
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ProjectID string `json:"project_id"`
+		Engine    string `json:"engine"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		return
+	}
+	if body.Engine == "" {
+		body.Engine = "generic"
+	}
+	res, err := config.Init(s.projectDir, strings.TrimSpace(body.ProjectID), body.Engine)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.logger.Log("info", "server", "Initialized project via Web UI", fmt.Sprintf("project_id=%s engine=%s key=%s", body.ProjectID, body.Engine, res.KeyFingerprint))
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
@@ -379,7 +502,6 @@ func (s *Server) handleWatermarkPreview(w http.ResponseWriter, r *http.Request) 
 	}
 	mk, err := config.LoadKey(s.projectDir)
 	if err != nil {
-		// Lab preview can fall back to an ephemeral session key if project isn't initialized yet.
 		mk, _ = crypto.GenerateKey(nil)
 	}
 	kWM, _ := mk.Derive(projectID, crypto.PurposeWatermark)
@@ -422,7 +544,6 @@ func (s *Server) handleWatermarkPreview(w http.ResponseWriter, r *http.Request) 
 		extClean, _ := prov.Extract(emb.Image, watermark.ExtractOptions{KeyWM: kWM, ExpectedAuthorTag: payload.AuthorTag})
 		resp["clean_extract"] = extClean
 
-		// Simulated JPEG compression attack.
 		jq := body.JPEGQuality
 		if jq <= 0 || jq > 100 {
 			jq = 80
@@ -434,7 +555,6 @@ func (s *Server) handleWatermarkPreview(w http.ResponseWriter, r *http.Request) 
 			resp["jpeg_attack"] = map[string]any{"quality": jq, "result": extJPEG}
 		}
 
-		// Simulated unaligned crop attack.
 		off := body.CropOffset
 		if off <= 0 {
 			off = 19
@@ -502,7 +622,6 @@ func (s *Server) handleInspectSeal(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "file is required"})
 		return
 	}
-	// Prevent path traversal: allow only bare filenames inside evidence dir.
 	if filepath.Base(body.File) != body.File || !strings.HasSuffix(body.File, ".seal") {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid seal filename"})
 		return
@@ -586,6 +705,37 @@ func (s *Server) handleForensicsVerify(w http.ResponseWriter, r *http.Request) {
 		"report":      rep,
 		"html_report": html,
 	})
+}
+
+func (s *Server) handleGetLogs(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"log_file": s.LogFile(),
+		"entries":  s.logger.Entries(),
+	})
+}
+
+func (s *Server) handleClearLogs(w http.ResponseWriter, _ *http.Request) {
+	s.logger.Clear()
+	s.logger.Log("info", "server", "Cleared in-memory log view", "")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleClientLog(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Level   string `json:"level"`
+		Message string `json:"message"`
+		Detail  string `json:"detail"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil || body.Message == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "message is required"})
+		return
+	}
+	level := body.Level
+	if level != "info" && level != "warn" && level != "error" {
+		level = "error"
+	}
+	s.logger.Log(level, "client", body.Message, body.Detail)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) findSealFiles(evDir string) []string {

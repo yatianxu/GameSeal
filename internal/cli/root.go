@@ -104,7 +104,7 @@ func Execute(args []string, stdout, stderr io.Writer) int {
 		auditCmd(wrap),
 		verifyCmd(wrap),
 		sealCmd(wrap),
-		uiCmd(stdout, wrap),
+		uiCmd(stdout, stderr, wrap),
 		mcpCmd(wrap),
 	)
 
@@ -381,17 +381,61 @@ func readSealFile(path string) (evidence.Envelope, error) {
 	return env, nil
 }
 
-func uiCmd(stdout io.Writer, wrap wrapper) *cobra.Command {
-	return &cobra.Command{
+func uiCmd(stdout, stderr io.Writer, wrap wrapper) *cobra.Command {
+	var port int
+	var noOpen bool
+	var logFile string
+	c := &cobra.Command{
 		Use:   "ui",
-		Short: "Start the offline local Web UI on 127.0.0.1",
+		Short: "Start the offline local Web UI on 127.0.0.1 (auto-opens browser, logs startup & errors)",
 		Args:  cobra.NoArgs,
 		RunE: wrap("ui", func(g *globals, _ []string) (result, error) {
-			srv, err := server.New(g.dir)
+			if logFile == "" {
+				logFile = server.DefaultLogFilePath()
+			}
+			srv, err := server.NewWithOptions(g.dir, server.Options{
+				Port:      port,
+				LogWriter: stderr,
+				LogFile:   logFile,
+			})
 			if err != nil {
 				return result{}, err
 			}
-			fmt.Fprintf(stdout, "GameSeal Web UI listening at %s\nPress Ctrl+C to stop.\n", srv.SessionURL())
+
+			absDir, _ := filepath.Abs(g.dir)
+			cfgStatus := "not initialized (use Web UI or `gameseal init`)"
+			if cfg, cerr := config.Load(g.dir); cerr == nil {
+				cfgStatus = fmt.Sprintf("project_id=%s engine=%s", cfg.ProjectID, cfg.Engine)
+			}
+			keyStatus := "missing"
+			if mk, kerr := config.LoadKey(g.dir); kerr == nil {
+				keyStatus = mk.Fingerprint()
+			}
+			stStatus := "CLEAN"
+			if st, serr := staging.GetStatus(g.dir); serr == nil {
+				stStatus = string(st.State)
+			}
+
+			fmt.Fprintf(stdout, "GameSeal Web UI %s\n", Version)
+			fmt.Fprintf(stdout, "  Project   : %s (%s)\n", absDir, cfgStatus)
+			fmt.Fprintf(stdout, "  Key       : %s\n", keyStatus)
+			fmt.Fprintf(stdout, "  Staging   : %s\n", stStatus)
+			fmt.Fprintf(stdout, "  URL       : %s\n", srv.SessionURL())
+			if lf := srv.LogFile(); lf != "" {
+				fmt.Fprintf(stdout, "  Log file  : %s\n", lf)
+			}
+
+			if !noOpen {
+				opened, hint := server.OpenBrowser(srv.SessionURL(), srv.Addr())
+				if opened {
+					srv.Logger().Log("info", "server", "Browser launched", hint)
+				} else {
+					srv.Logger().Log("warn", "server", "Browser auto-open skipped", hint)
+					fmt.Fprintf(stdout, "  Browser   : %s\n", hint)
+				}
+			}
+			fmt.Fprintln(stdout, "Press Ctrl+C to stop.")
+
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
@@ -408,6 +452,10 @@ func uiCmd(stdout io.Writer, wrap wrapper) *cobra.Command {
 			}
 		}),
 	}
+	c.Flags().IntVar(&port, "port", 0, "loopback port on 127.0.0.1 (0 = random free port)")
+	c.Flags().BoolVar(&noOpen, "no-open", false, "do not automatically open the browser")
+	c.Flags().StringVar(&logFile, "log-file", "", "override persistent log file path (default: OS cache dir)")
+	return c
 }
 
 func mcpCmd(wrap wrapper) *cobra.Command {

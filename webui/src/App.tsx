@@ -20,6 +20,11 @@ import {
   Lock,
   Layers,
   SlidersHorizontal,
+  Languages,
+  ScrollText,
+  Trash2,
+  Copy,
+  Rocket,
 } from 'lucide-react';
 import {
   api,
@@ -29,13 +34,24 @@ import {
   type AuditResponse,
   type ForensicsResponse,
   type LabPreviewResponse,
+  type LogEntry,
   type SealInspectResponse,
   type SealSummary,
   type StatusResponse,
 } from './api';
-import { Button, CopyChip, Dropzone, ImageComparator, SegmentedControl, ToastHost, type ToastItem, type ToastKind } from './components/ui';
+import {
+  Button,
+  CopyChip,
+  Dropzone,
+  ImageComparator,
+  SegmentedControl,
+  ToastHost,
+  type ToastItem,
+  type ToastKind,
+} from './components/ui';
+import { useI18n } from './i18n';
 
-type Tab = 'overview' | 'audit' | 'lab' | 'seals' | 'forensics';
+type Tab = 'overview' | 'audit' | 'lab' | 'seals' | 'forensics' | 'logs';
 
 const WAL_STATES = ['CLEAN', 'PREPARING', 'APPLYING', 'APPLIED', 'RESTORING'] as const;
 
@@ -49,14 +65,18 @@ function readFileAsBase64(file: File): Promise<string> {
 }
 
 export function App() {
+  const { locale, toggleLocale, t } = useI18n();
   const [readyToken, setReadyToken] = useState(() => Boolean(initSessionToken()));
   const [manualTokenInput, setManualTokenInput] = useState('');
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [tab, setTab] = useState<Tab>('overview');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  // Overview & Config
+  // Overview, Quick Init & Config
   const [status, setStatus] = useState<StatusResponse | null>(null);
+  const [initProjectID, setInitProjectID] = useState('');
+  const [initEngine, setInitEngine] = useState('unity');
+  const [initLoading, setInitLoading] = useState(false);
   const [configYAML, setConfigYAML] = useState('');
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -90,17 +110,61 @@ export function App() {
   const [forensicsLoading, setForensicsLoading] = useState(false);
   const [forensicsResult, setForensicsResult] = useState<ForensicsResponse | null>(null);
 
+  // Startup & Error Logs
+  const [logEntries, setLogEntries] = useState<LogEntry[]>([]);
+  const [logFile, setLogFile] = useState('');
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logFilter, setLogFilter] = useState<'all' | 'errors'>('all');
+
   const pushToast = useCallback((kind: ToastKind, text: string) => {
     const id = Date.now() + Math.random();
     setToasts((prev) => [...prev.slice(-3), { id, kind, text }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((x) => x.id !== id));
-    }, 3400);
+    }, 3800);
   }, []);
+
+  const handleUnavailable = useCallback(
+    (reason: string) => {
+      pushToast('warn', reason);
+    },
+    [pushToast],
+  );
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  // Capture uncaught frontend errors into the server persistent log file.
+  useEffect(() => {
+    if (!readyToken) return;
+    const onErr = (ev: ErrorEvent) => {
+      void api.reportClientLog('error', ev.message || 'Unhandled UI error', `${ev.filename}:${ev.lineno}`);
+    };
+    const onRej = (ev: PromiseRejectionEvent) => {
+      void api.reportClientLog('error', 'Unhandled promise rejection', String(ev.reason || ''));
+    };
+    window.addEventListener('error', onErr);
+    window.addEventListener('unhandledrejection', onRej);
+    return () => {
+      window.removeEventListener('error', onErr);
+      window.removeEventListener('unhandledrejection', onRej);
+    };
+  }, [readyToken]);
+
+  const refreshLogs = useCallback(async () => {
+    if (!hasToken()) return;
+    setLogsLoading(true);
+    try {
+      const res = await api.getLogs();
+      setLogEntries(res.entries || []);
+      setLogFile(res.log_file || '');
+    } catch (e) {
+      pushToast('error', t('logs.toastLoadFail', { err: (e as Error).message }));
+    } finally {
+      setLogsLoading(false);
+    }
+  }, [pushToast, t]);
 
   const refreshOverview = useCallback(async () => {
     if (!hasToken()) return;
@@ -108,16 +172,19 @@ export function App() {
     try {
       const st = await api.getStatus();
       setStatus(st);
+      if (st.log_file) setLogFile(st.log_file);
       if (st.config_loaded) {
         const cfg = await api.getConfig();
         setConfigYAML(cfg.yaml);
+      } else {
+        setConfigYAML('');
       }
     } catch (e) {
-      pushToast('error', `状态加载失败: ${(e as Error).message}`);
+      pushToast('error', t('status.loadFail', { err: (e as Error).message }));
     } finally {
       setLoadingStatus(false);
     }
-  }, [pushToast]);
+  }, [pushToast, t]);
 
   const refreshSeals = useCallback(async () => {
     if (!hasToken()) return;
@@ -126,11 +193,11 @@ export function App() {
       const res = await api.listSeals();
       setSeals(res.seals || []);
     } catch (e) {
-      pushToast('error', `加载存证列表失败: ${(e as Error).message}`);
+      pushToast('error', t('seals.toastListFail', { err: (e as Error).message }));
     } finally {
       setSealsLoading(false);
     }
-  }, [pushToast]);
+  }, [pushToast, t]);
 
   const runLabPreview = useCallback(
     async (opts?: { img?: string; name?: string; sample?: boolean; strength?: number; jpeg?: number; crop?: number }) => {
@@ -147,86 +214,126 @@ export function App() {
         });
         setLabResult(res);
         if (res.skipped) {
-          pushToast('warn', `贴图被 4 层防破坏闸保护跳过: ${res.guard_reason}`);
+          pushToast('warn', t('lab.toastSkipped', { reason: res.guard_reason || '' }));
         } else {
-          pushToast('ok', `水印预览完成 · PSNR ${res.psnr.toFixed(2)} dB`);
+          pushToast('ok', t('lab.toastOk', { psnr: res.psnr.toFixed(2) }));
         }
       } catch (e) {
-        pushToast('error', `水印预览失败: ${(e as Error).message}`);
+        pushToast('error', t('lab.toastFailed', { err: (e as Error).message }));
       } finally {
         setLabLoading(false);
+        void refreshLogs();
       }
     },
-    [labCrop, labFilename, labImageB64, labJPEG, labStrength, pushToast],
+    [labCrop, labFilename, labImageB64, labJPEG, labStrength, pushToast, refreshLogs, t],
   );
 
   useEffect(() => {
     if (!readyToken) return;
     void refreshOverview();
     void refreshSeals();
-  }, [readyToken, refreshOverview, refreshSeals]);
+    void refreshLogs();
+  }, [readyToken, refreshOverview, refreshSeals, refreshLogs]);
 
-  // Keyboard shortcuts 1-5 to switch tabs quickly (when not typing in input/textarea).
+  // Keyboard shortcuts 1-6 to switch tabs quickly (when not typing in inputs).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      const map: Record<string, Tab> = { '1': 'overview', '2': 'audit', '3': 'lab', '4': 'seals', '5': 'forensics' };
+      const map: Record<string, Tab> = {
+        '1': 'overview',
+        '2': 'audit',
+        '3': 'lab',
+        '4': 'seals',
+        '5': 'forensics',
+        '6': 'logs',
+      };
       if (map[e.key]) setTab(map[e.key]);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  const handleToggleLanguage = () => {
+    const next = toggleLocale();
+    // Show confirmation in the newly selected language immediately.
+    pushToast('info', next === 'zh-CN' ? '界面语言已切换为简体中文' : 'Interface language switched to English');
+  };
+
   if (!readyToken) {
+    const tokenEmptyReason = !manualTokenInput.trim() ? t('token.emptyReason') : undefined;
     return (
       <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: 24 }}>
-        <div className="card" style={{ maxWidth: 440, width: '100%' }}>
-          <div className="brand" style={{ padding: 0, marginBottom: 16 }}>
-            <div className="brand-mark">
-              <Shield size={18} />
+        <div className="card" style={{ maxWidth: 460, width: '100%' }}>
+          <div className="row" style={{ justifyContent: 'space-between', marginBottom: 16 }}>
+            <div className="brand" style={{ padding: 0 }}>
+              <div className="brand-mark">
+                <Shield size={18} />
+              </div>
+              <div>
+                <div className="brand-title">{t('brand.console')}</div>
+                <div className="brand-sub">{t('brand.loopback')}</div>
+              </div>
             </div>
-            <div>
-              <div className="brand-title">GameSeal 本地控制台</div>
-              <div className="brand-sub">127.0.0.1 回环安全隔离</div>
-            </div>
+            <Button id="token-lang-btn" size="sm" icon={<Languages size={14} />} onClick={handleToggleLanguage}>
+              {locale === 'zh-CN' ? 'EN' : '中文'}
+            </Button>
           </div>
-          <p style={{ fontSize: 13.5, color: 'var(--ink-secondary)', marginTop: 0 }}>
-            请通过 <code>gameseal ui</code> 启动并打开终端打印的一次性安全链接（含 <code>#token=…</code>），或在下方手动粘贴本次会话令牌：
-          </p>
+          <p style={{ fontSize: 13.5, color: 'var(--ink-secondary)', marginTop: 0 }}>{t('token.desc')}</p>
           <div className="stack" style={{ gap: 10 }}>
             <input
               id="manual-token-input"
               className="input"
-              placeholder="输入 32 位十六进制 Session Token"
+              placeholder={t('token.placeholder')}
               value={manualTokenInput}
               onChange={(e) => setManualTokenInput(e.target.value)}
             />
             <Button
               id="connect-token-btn"
               variant="primary"
+              disabledReason={tokenEmptyReason}
+              onUnavailableClick={handleUnavailable}
               onClick={() => {
-                if (!manualTokenInput.trim()) return;
                 setManualToken(manualTokenInput);
                 setReadyToken(true);
               }}
             >
-              连接本地服务
+              {t('token.connect')}
             </Button>
           </div>
         </div>
+        <ToastHost
+          toasts={toasts}
+          dismissHint={t('toast.dismissHint')}
+          onDismiss={(id) => setToasts((prev) => prev.filter((x) => x.id !== id))}
+        />
       </div>
     );
   }
+
+  const handleQuickInit = async () => {
+    setInitLoading(true);
+    try {
+      const r = await api.initProject(initProjectID.trim(), initEngine);
+      pushToast('ok', t('overview.initSuccess', { fp: r.key_fingerprint }));
+      await Promise.all([refreshOverview(), refreshLogs()]);
+    } catch (e) {
+      pushToast('error', t('overview.initFailed', { err: (e as Error).message }));
+      void refreshLogs();
+    } finally {
+      setInitLoading(false);
+    }
+  };
 
   const handleSaveConfig = async () => {
     setSavingConfig(true);
     try {
       await api.putConfig(configYAML);
-      pushToast('ok', 'gameseal.yaml 校验通过并已保存');
-      await refreshOverview();
+      pushToast('ok', t('config.saveOk'));
+      await Promise.all([refreshOverview(), refreshLogs()]);
     } catch (e) {
-      pushToast('error', `配置校验失败: ${(e as Error).message}`);
+      pushToast('error', t('config.saveFailed', { err: (e as Error).message }));
+      void refreshLogs();
     } finally {
       setSavingConfig(false);
     }
@@ -237,10 +344,14 @@ export function App() {
     setRestoreConflicts([]);
     try {
       const r = await api.stageApply();
-      pushToast('ok', `注入成功 (${r.build_id}) · 贴图 ${r.protected_images} 张 · 金丝雀 ${r.canary_files} 份`);
-      await Promise.all([refreshOverview(), refreshSeals()]);
+      pushToast(
+        'ok',
+        t('wal.applyOk', { buildId: r.build_id, images: r.protected_images, canaries: r.canary_files }),
+      );
+      await Promise.all([refreshOverview(), refreshSeals(), refreshLogs()]);
     } catch (e) {
-      pushToast('error', `Stage Apply 失败: ${(e as Error).message}`);
+      pushToast('error', t('wal.applyFailed', { err: (e as Error).message }));
+      void refreshLogs();
     } finally {
       setStagingBusy(null);
     }
@@ -252,15 +363,16 @@ export function App() {
       const r = await api.stageRestore(force);
       setRestoreConflicts(r.conflicts || []);
       if (r.conflicts && r.conflicts.length > 0) {
-        pushToast('warn', `检测到 ${r.conflicts.length} 个文件被手动修改，已保留现场防止覆盖`);
+        pushToast('warn', t('wal.restoreConflict', { count: r.conflicts.length }));
       } else if (r.was_dirty) {
-        pushToast('ok', `源工程已 100% 幂等还原（恢复 ${r.restored} 个文件）`);
+        pushToast('ok', t('wal.restoreOk', { count: r.restored }));
       } else {
-        pushToast('info', '工作区已处于 CLEAN 状态，无需回滚');
+        pushToast('info', t('wal.restoreAlreadyClean'));
       }
-      await refreshOverview();
+      await Promise.all([refreshOverview(), refreshLogs()]);
     } catch (e) {
-      pushToast('error', `回滚失败: ${(e as Error).message}`);
+      pushToast('error', t('wal.restoreFailed', { err: (e as Error).message }));
+      void refreshLogs();
     } finally {
       setStagingBusy(null);
     }
@@ -269,15 +381,17 @@ export function App() {
   const handleRunAudit = async () => {
     setAuditLoading(true);
     try {
-      const r = await api.runAudit(auditTarget, auditEngine);
+      const r = await api.runAudit(auditTarget.trim(), auditEngine);
       setAuditResult(r);
       if (r.blocking) {
-        pushToast('error', `发现 ${r.report.high.length} 项高危泄漏，建议立即修复`);
+        pushToast('error', t('audit.toastBlocked', { count: r.report.high.length }));
       } else {
-        pushToast('ok', `发版体检通过（${r.report.passed.length} 项通过，${r.report.warnings.length} 项建议）`);
+        pushToast('ok', t('audit.toastPassed', { passed: r.report.passed.length, warnings: r.report.warnings.length }));
       }
+      void refreshLogs();
     } catch (e) {
-      pushToast('error', `体检执行失败: ${(e as Error).message}`);
+      pushToast('error', t('audit.toastFailed', { err: (e as Error).message }));
+      void refreshLogs();
     } finally {
       setAuditLoading(false);
     }
@@ -288,30 +402,30 @@ export function App() {
     try {
       const res = await api.inspectSeal(file);
       setSelectedSeal(res);
-      pushToast('ok', `AEAD 解密验签通过 · ${res.build_id}`);
+      pushToast('ok', t('seals.toastInspectOk', { buildId: res.build_id }));
+      void refreshLogs();
     } catch (e) {
-      pushToast('error', `存证解密失败: ${(e as Error).message}`);
+      pushToast('error', t('seals.toastInspectFail', { err: (e as Error).message }));
+      void refreshLogs();
     } finally {
       setInspectLoading(false);
     }
   };
 
   const handleRunForensics = async () => {
-    if (suspectFiles.length === 0) {
-      pushToast('warn', '请先拖入或选择至少一个疑似抄袭文件');
-      return;
-    }
     setForensicsLoading(true);
     try {
       const res = await api.verifyForensics(suspectFiles.map(({ name, content_b64 }) => ({ name, content_b64 })));
       setForensicsResult(res);
       if (res.report.matched_files > 0) {
-        pushToast('ok', `取证命中 ${res.report.matched_files} / ${res.report.total_files} 个文件！`);
+        pushToast('ok', t('forensics.toastHit', { matched: res.report.matched_files, total: res.report.total_files }));
       } else {
-        pushToast('warn', '未在提交素材中命中当前项目私钥的盲水印或金丝雀');
+        pushToast('warn', t('forensics.toastNoHit'));
       }
+      void refreshLogs();
     } catch (e) {
-      pushToast('error', `取证失败: ${(e as Error).message}`);
+      pushToast('error', t('forensics.toastFail', { err: (e as Error).message }));
+      void refreshLogs();
     } finally {
       setForensicsLoading(false);
     }
@@ -326,23 +440,81 @@ export function App() {
     a.download = `gameseal-forensics-${Date.now()}.html`;
     a.click();
     URL.revokeObjectURL(url);
-    pushToast('ok', '已导出独立离线 HTML 维权证据报告');
+    pushToast('ok', t('forensics.toastExported'));
   };
 
-  const navItems: Array<{ id: Tab; label: string; icon: React.ReactNode; key: string }> = [
-    { id: 'overview', label: '总览与事务', icon: <Layers size={16} />, key: '1' },
-    { id: 'audit', label: '发版体检', icon: <ShieldAlert size={16} />, key: '2' },
-    { id: 'lab', label: '水印实验室', icon: <Sparkles size={16} />, key: '3' },
-    { id: 'seals', label: '存证保险箱', icon: <FileLock2 size={16} />, key: '4' },
-    { id: 'forensics', label: '维权取证', icon: <SearchCheck size={16} />, key: '5' },
+  const handleClearLogs = async () => {
+    await api.clearLogs();
+    pushToast('info', t('logs.toastCleared'));
+    await refreshLogs();
+  };
+
+  const handleCopyAllLogs = async () => {
+    const text = logEntries
+      .map((e) => `[${e.time}] [${e.level.toUpperCase()}] [${e.source}] ${e.message}${e.detail ? ' | ' + e.detail : ''}`)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      pushToast('ok', t('toast.copied'));
+    } catch {
+      pushToast('warn', t('toast.copyFailed'));
+    }
+  };
+
+  // Explicit disabledReason calculations so EVERY unavailable button tells the user WHY.
+  const isInitialized = Boolean(status?.config_loaded && status?.key_configured);
+  const isDirty = Boolean(status?.staging?.dirty);
+
+  const initDisabledReason =
+    initProjectID.trim().length < 3 ? t('overview.initDisabledEmpty') : undefined;
+
+  const stageApplyDisabledReason = !isInitialized
+    ? t('wal.applyDisabledNoInit')
+    : isDirty
+      ? t('wal.applyDisabledDirty', { state: status?.staging?.state || 'APPLIED' })
+      : undefined;
+
+  const stageRestoreDisabledReason = !isDirty ? t('wal.restoreDisabledClean') : undefined;
+
+  const saveConfigDisabledReason = !status?.config_loaded
+    ? t('config.disabledNoInit')
+    : !configYAML.trim()
+      ? t('config.disabledEmpty')
+      : undefined;
+
+  const auditDisabledReason = !auditTarget.trim() ? t('audit.disabledNoTarget') : undefined;
+
+  const forensicsRunDisabledReason = !isInitialized
+    ? t('forensics.disabledNoInit')
+    : suspectFiles.length === 0
+      ? t('forensics.disabledNoFiles')
+      : undefined;
+
+  const forensicsClearDisabledReason =
+    suspectFiles.length === 0 && !forensicsResult ? t('forensics.disabledClearEmpty') : undefined;
+
+  const forensicsExportDisabledReason = !forensicsResult?.html_report ? t('forensics.exportDisabled') : undefined;
+
+  const warnErrorCount = logEntries.filter((e) => e.level === 'warn' || e.level === 'error').length;
+  const visibleLogs =
+    logFilter === 'errors' ? logEntries.filter((e) => e.level === 'warn' || e.level === 'error') : logEntries;
+
+  const navItems: Array<{ id: Tab; label: string; icon: React.ReactNode; key: string; badge?: number }> = [
+    { id: 'overview', label: t('nav.overview'), icon: <Layers size={16} />, key: '1' },
+    { id: 'audit', label: t('nav.audit'), icon: <ShieldAlert size={16} />, key: '2' },
+    { id: 'lab', label: t('nav.lab'), icon: <Sparkles size={16} />, key: '3' },
+    { id: 'seals', label: t('nav.seals'), icon: <FileLock2 size={16} />, key: '4' },
+    { id: 'forensics', label: t('nav.forensics'), icon: <SearchCheck size={16} />, key: '5' },
+    { id: 'logs', label: t('nav.logs'), icon: <ScrollText size={16} />, key: '6', badge: warnErrorCount },
   ];
 
   const metaByTab: Record<Tab, { title: string; desc: string }> = {
-    overview: { title: '项目总览与 WAL 事务', desc: '源工程零污染控制中心：查看脱敏私钥指纹、Staging 状态机与 gameseal.yaml 实时配置。' },
-    audit: { title: '发版前防解包体检', desc: '扫描构建产物中的调试符号、明文密钥、Mono 程序集与未加密 Godot .pck，阻断高危泄漏。' },
-    lab: { title: '频域盲水印实验室', desc: '实时调节 8×8 DCT 嵌入参数，预览 PSNR、20 倍差异热力图以及 JPEG 压缩与非对齐裁剪攻击盲提取。' },
-    seals: { title: '加密存证保险箱', desc: '浏览本地 evidence_*.seal 存证包，校验公开 SHA-256 指纹与 RFC 3161 令牌，并用本地私钥解密审阅明细。' },
-    forensics: { title: '维权取证比对', desc: '批量拖入疑似抄袭贴图与被 AI 重命名字段的 JSON，执行无原图盲提取、Level 2 统计 p-value 计算并导出报告。' },
+    overview: { title: t('page.overview.title'), desc: t('page.overview.desc') },
+    audit: { title: t('page.audit.title'), desc: t('page.audit.desc') },
+    lab: { title: t('page.lab.title'), desc: t('page.lab.desc') },
+    seals: { title: t('page.seals.title'), desc: t('page.seals.desc') },
+    forensics: { title: t('page.forensics.title'), desc: t('page.forensics.desc') },
+    logs: { title: t('page.logs.title'), desc: t('page.logs.desc') },
   };
 
   return (
@@ -354,11 +526,11 @@ export function App() {
           </div>
           <div>
             <div className="brand-title">GameSeal</div>
-            <div className="brand-sub">离线防护 · 零污染取证</div>
+            <div className="brand-sub">{t('brand.subtitle')}</div>
           </div>
         </div>
 
-        <nav className="nav-list" aria-label="主导航">
+        <nav className="nav-list" aria-label={t('nav.aria')}>
           {navItems.map((item) => (
             <button
               key={item.id}
@@ -370,25 +542,28 @@ export function App() {
                 setTab(item.id);
                 if (item.id === 'lab' && !labResult) void runLabPreview({ sample: true });
                 if (item.id === 'seals') void refreshSeals();
+                if (item.id === 'logs') void refreshLogs();
               }}
             >
               {item.icon}
               <span>{item.label}</span>
-              <span className="nav-kbd">{item.key}</span>
+              {item.badge && item.badge > 0 ? (
+                <span className="nav-badge">{item.badge}</span>
+              ) : (
+                <span className="nav-kbd">{item.key}</span>
+              )}
             </button>
           ))}
         </nav>
 
         <div className="sidebar-footer">
           <div className="row" style={{ justifyContent: 'space-between' }}>
-            <span style={{ color: 'var(--ink-muted)', fontWeight: 600 }}>安全边界</span>
+            <span style={{ color: 'var(--ink-muted)', fontWeight: 600 }}>{t('sidebar.securityTitle')}</span>
             <span className="badge badge-ok">
               <Lock size={11} /> 127.0.0.1
             </span>
           </div>
-          <div style={{ color: 'var(--ink-secondary)', lineHeight: 1.45 }}>
-            私钥仅留本地，API 严禁返回原文；全界面 100% 离线零 CDN。
-          </div>
+          <div style={{ color: 'var(--ink-secondary)', lineHeight: 1.45 }}>{t('sidebar.securityNote')}</div>
         </div>
       </aside>
 
@@ -400,6 +575,15 @@ export function App() {
           </div>
           <div className="topbar-actions">
             <Button
+              id="lang-toggle-btn"
+              size="sm"
+              title={t('action.langSwitch')}
+              icon={<Languages size={14} />}
+              onClick={handleToggleLanguage}
+            >
+              {locale === 'zh-CN' ? 'EN' : '中文'}
+            </Button>
+            <Button
               id="refresh-btn"
               size="sm"
               loading={loadingStatus}
@@ -407,21 +591,22 @@ export function App() {
               onClick={() => {
                 void refreshOverview();
                 void refreshSeals();
-                pushToast('info', '已刷新本地项目状态');
+                void refreshLogs();
+                pushToast('info', t('toast.refreshed'));
               }}
             >
-              刷新
+              {t('action.refresh')}
             </Button>
             <Button
               id="theme-toggle-btn"
               size="sm"
               className="icon-btn"
-              title={theme === 'light' ? '切换到深色外观' : '切换到浅色外观'}
-              aria-label="切换主题"
+              title={theme === 'light' ? t('action.themeToDark') : t('action.themeToLight')}
+              aria-label={theme === 'light' ? t('action.themeToDark') : t('action.themeToLight')}
               onClick={() => {
                 const next = theme === 'light' ? 'dark' : 'light';
                 setTheme(next);
-                pushToast('info', next === 'dark' ? '已切换至深色模式' : '已切换至浅色模式');
+                pushToast('info', next === 'dark' ? t('toast.themeDark') : t('toast.themeLight'));
               }}
             >
               {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
@@ -432,35 +617,90 @@ export function App() {
         {/* TAB 1: OVERVIEW & STAGING */}
         {tab === 'overview' && (
           <div className="stack view-enter">
+            {status && !status.config_loaded && (
+              <section className="card" style={{ borderColor: 'var(--accent)' }}>
+                <div className="card-header" style={{ marginBottom: 8 }}>
+                  <h2 className="card-title">
+                    <Rocket size={17} color="var(--accent)" /> {t('overview.initBannerTitle')}
+                  </h2>
+                </div>
+                <p style={{ margin: '0 0 12px', fontSize: 13.5, color: 'var(--ink-secondary)' }}>
+                  {t('overview.initBannerDesc')}
+                </p>
+                <div className="grid-3" style={{ alignItems: 'end' }}>
+                  <div>
+                    <input
+                      id="quick-init-id"
+                      className="input"
+                      placeholder={t('overview.initProjectPlaceholder')}
+                      value={initProjectID}
+                      onChange={(e) => setInitProjectID(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <select
+                      id="quick-init-engine"
+                      className="select"
+                      value={initEngine}
+                      onChange={(e) => setInitEngine(e.target.value)}
+                    >
+                      <option value="unity">Unity</option>
+                      <option value="godot">Godot</option>
+                      <option value="generic">Generic</option>
+                    </select>
+                  </div>
+                  <div>
+                    <Button
+                      id="quick-init-btn"
+                      variant="primary"
+                      loading={initLoading}
+                      disabledReason={initDisabledReason}
+                      onUnavailableClick={handleUnavailable}
+                      icon={<Rocket size={14} />}
+                      onClick={handleQuickInit}
+                      style={{ width: '100%' }}
+                    >
+                      {t('overview.initBtn')}
+                    </Button>
+                  </div>
+                </div>
+              </section>
+            )}
+
             <div className="grid-4">
               <div className="metric-tile">
-                <div className="metric-label">项目标识</div>
-                <div className="metric-val">{status?.project_id || '未初始化'}</div>
-                <div className="metric-sub">引擎：{status?.engine || '—'}</div>
+                <div className="metric-label">{t('overview.projectId')}</div>
+                <div className="metric-val">{status?.project_id || t('overview.uninitialized')}</div>
+                <div className="metric-sub">{t('overview.engine', { engine: status?.engine || '—' })}</div>
               </div>
               <div className="metric-tile">
-                <div className="metric-label">本地私钥（已脱敏）</div>
+                <div className="metric-label">{t('overview.keyLabel')}</div>
                 <div style={{ marginTop: 8 }}>
                   {status?.key_fingerprint ? (
-                    <CopyChip value={status.key_fingerprint} onCopied={(m) => pushToast('ok', m)} />
+                    <CopyChip
+                      value={status.key_fingerprint}
+                      copiedMsg={t('toast.copied')}
+                      copyFailedMsg={t('toast.copyFailed')}
+                      onCopied={(m) => pushToast('ok', m)}
+                    />
                   ) : (
-                    <span className="badge badge-danger">未检测到私钥</span>
+                    <span className="badge badge-danger">{t('overview.keyMissing')}</span>
                   )}
                 </div>
-                <div className="metric-sub">原文永不离开本机</div>
+                <div className="metric-sub">{t('overview.keyHint')}</div>
               </div>
               <div className="metric-tile">
-                <div className="metric-label">Staging WAL 状态</div>
+                <div className="metric-label">{t('overview.walLabel')}</div>
                 <div style={{ marginTop: 8 }}>
-                  <span className={`badge ${status?.staging?.dirty ? 'badge-warn' : 'badge-ok'}`}>
-                    {status?.staging?.dirty ? <AlertTriangle size={12} /> : <CheckCircle2 size={12} />}
+                  <span className={`badge ${isDirty ? 'badge-warn' : 'badge-ok'}`}>
+                    {isDirty ? <AlertTriangle size={12} /> : <CheckCircle2 size={12} />}
                     {status?.staging?.state || 'CLEAN'}
                   </span>
                 </div>
-                <div className="metric-sub">{status?.staging?.dirty ? '构建窗口已加锁，支持一键回滚' : '源工程 100% 干净'}</div>
+                <div className="metric-sub">{isDirty ? t('overview.walDirty') : t('overview.walClean')}</div>
               </div>
               <div className="metric-tile">
-                <div className="metric-label">本地加密存证</div>
+                <div className="metric-label">{t('overview.sealsLabel')}</div>
                 <div className="metric-val">{status?.seal_count ?? 0}</div>
                 <div className="metric-sub">evidence_*.seal</div>
               </div>
@@ -469,32 +709,35 @@ export function App() {
             <section className="card">
               <div className="card-header">
                 <h2 className="card-title">
-                  <ShieldCheck size={17} color="var(--accent)" /> WAL 事务控制（Stage → Build → Restore）
+                  <ShieldCheck size={17} color="var(--accent)" /> {t('wal.title')}
                 </h2>
                 <div className="row">
                   <Button
                     id="stage-apply-btn"
                     variant="primary"
                     loading={stagingBusy === 'apply'}
-                    disabled={status?.staging?.dirty}
+                    disabledReason={stageApplyDisabledReason}
+                    onUnavailableClick={handleUnavailable}
                     icon={<Play size={14} />}
                     onClick={handleStageApply}
                   >
-                    执行 Stage Apply
+                    {t('wal.apply')}
                   </Button>
                   <Button
                     id="stage-restore-btn"
-                    variant={status?.staging?.dirty ? 'danger' : 'default'}
+                    variant={isDirty ? 'danger' : 'default'}
                     loading={stagingBusy === 'restore'}
+                    disabledReason={stageRestoreDisabledReason}
+                    onUnavailableClick={handleUnavailable}
                     icon={<RotateCcw size={14} />}
                     onClick={() => handleStageRestore(false)}
                   >
-                    一键安全回滚
+                    {t('wal.restore')}
                   </Button>
                 </div>
               </div>
 
-              <div className="wal-pipeline" aria-label="WAL 状态机">
+              <div className="wal-pipeline" aria-label={t('overview.walLabel')}>
                 {WAL_STATES.map((st) => (
                   <div
                     key={st}
@@ -522,10 +765,10 @@ export function App() {
                   }}
                 >
                   <div style={{ fontSize: 13 }}>
-                    <strong>检测到人工修改冲突：</strong> {restoreConflicts.join(', ')}。默认已保留你的改动。
+                    <strong>{t('wal.conflictTitle')}</strong> {restoreConflicts.join(', ')} {t('wal.conflictHint')}
                   </div>
                   <Button size="sm" variant="danger" onClick={() => handleStageRestore(true)}>
-                    强制覆盖还原
+                    {t('wal.forceRestore')}
                   </Button>
                 </div>
               )}
@@ -534,17 +777,19 @@ export function App() {
             <section className="card">
               <div className="card-header">
                 <h2 className="card-title">
-                  <KeyRound size={17} color="var(--accent)" /> gameseal.yaml 配置编辑器（严格 Schema 校验）
+                  <KeyRound size={17} color="var(--accent)" /> {t('config.title')}
                 </h2>
                 <Button
                   id="save-config-btn"
                   variant="primary"
                   size="sm"
                   loading={savingConfig}
+                  disabledReason={saveConfigDisabledReason}
+                  onUnavailableClick={handleUnavailable}
                   icon={<Save size={14} />}
                   onClick={handleSaveConfig}
                 >
-                  校验并保存
+                  {t('config.save')}
                 </Button>
               </div>
               <textarea
@@ -552,7 +797,7 @@ export function App() {
                 className="textarea textarea-code"
                 value={configYAML}
                 onChange={(e) => setConfigYAML(e.target.value)}
-                placeholder="运行 gameseal init 后此处将显示 gameseal.yaml..."
+                placeholder={t('config.placeholder')}
                 spellCheck={false}
               />
             </section>
@@ -566,19 +811,19 @@ export function App() {
               <div className="grid-3" style={{ alignItems: 'end' }}>
                 <div>
                   <label className="field-label" htmlFor="audit-target-input">
-                    扫描目标目录（相对工程或绝对路径）
+                    {t('audit.targetLabel')}
                   </label>
                   <input
                     id="audit-target-input"
                     className="input"
                     value={auditTarget}
                     onChange={(e) => setAuditTarget(e.target.value)}
-                    placeholder="例如: . 或 ./Build"
+                    placeholder={t('audit.targetPlaceholder')}
                   />
                 </div>
                 <div>
                   <label className="field-label" htmlFor="audit-engine-select">
-                    引擎规则集
+                    {t('audit.engineLabel')}
                   </label>
                   <select
                     id="audit-engine-select"
@@ -586,10 +831,10 @@ export function App() {
                     value={auditEngine}
                     onChange={(e) => setAuditEngine(e.target.value)}
                   >
-                    <option value="">自动检测</option>
-                    <option value="unity">Unity (IL2CPP / Obfuz)</option>
-                    <option value="godot">Godot (PCK / GDMaim)</option>
-                    <option value="generic">Generic 通用规则</option>
+                    <option value="">{t('audit.engineAuto')}</option>
+                    <option value="unity">{t('audit.engineUnity')}</option>
+                    <option value="godot">{t('audit.engineGodot')}</option>
+                    <option value="generic">{t('audit.engineGeneric')}</option>
                   </select>
                 </div>
                 <div>
@@ -597,11 +842,13 @@ export function App() {
                     id="run-audit-btn"
                     variant="primary"
                     loading={auditLoading}
+                    disabledReason={auditDisabledReason}
+                    onUnavailableClick={handleUnavailable}
                     icon={<ShieldAlert size={15} />}
                     onClick={handleRunAudit}
                     style={{ width: '100%' }}
                   >
-                    立即执行发版体检
+                    {t('audit.runBtn')}
                   </Button>
                 </div>
               </div>
@@ -611,19 +858,19 @@ export function App() {
               <>
                 <div className="grid-3">
                   <div className="metric-tile">
-                    <div className="metric-label">高危阻断（退出码 10）</div>
+                    <div className="metric-label">{t('audit.highCard')}</div>
                     <div className="metric-val" style={{ color: auditResult.report.high.length ? 'var(--danger)' : 'var(--ok)' }}>
                       {auditResult.report.high.length}
                     </div>
                   </div>
                   <div className="metric-tile">
-                    <div className="metric-label">加固建议告警</div>
+                    <div className="metric-label">{t('audit.warnCard')}</div>
                     <div className="metric-val" style={{ color: 'var(--warn)' }}>
                       {auditResult.report.warnings.length}
                     </div>
                   </div>
                   <div className="metric-tile">
-                    <div className="metric-label">安全通过项</div>
+                    <div className="metric-label">{t('audit.passCard')}</div>
                     <div className="metric-val" style={{ color: 'var(--ok)' }}>
                       {auditResult.report.passed.length}
                     </div>
@@ -634,7 +881,7 @@ export function App() {
                   <section className="card">
                     <div className="card-header">
                       <h2 className="card-title" style={{ color: 'var(--danger)' }}>
-                        <XCircle size={17} /> 高危泄漏（发版阻断）
+                        <XCircle size={17} /> {t('audit.highSection')}
                       </h2>
                     </div>
                     <div className="stack" style={{ gap: 10 }}>
@@ -647,7 +894,9 @@ export function App() {
                             </div>
                             <div style={{ marginTop: 6, fontSize: 13.5 }}>{f.message}</div>
                             {f.remediation && (
-                              <div style={{ marginTop: 4, fontSize: 12.5, color: 'var(--ink-secondary)' }}>建议：{f.remediation}</div>
+                              <div style={{ marginTop: 4, fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                                {t('audit.remediation', { text: f.remediation })}
+                              </div>
                             )}
                           </div>
                         </div>
@@ -660,7 +909,7 @@ export function App() {
                   <section className="card">
                     <div className="card-header">
                       <h2 className="card-title" style={{ color: 'var(--warn)' }}>
-                        <AlertTriangle size={17} /> 安全告警
+                        <AlertTriangle size={17} /> {t('audit.warnSection')}
                       </h2>
                     </div>
                     <div className="stack" style={{ gap: 10 }}>
@@ -682,7 +931,7 @@ export function App() {
                 <section className="card">
                   <div className="card-header">
                     <h2 className="card-title" style={{ color: 'var(--ok)' }}>
-                      <CheckCircle2 size={17} /> 已通过安全检查
+                      <CheckCircle2 size={17} /> {t('audit.passSection')}
                     </h2>
                   </div>
                   <div className="stack" style={{ gap: 8 }}>
@@ -707,7 +956,7 @@ export function App() {
             <section className="card stack">
               <div className="card-header" style={{ marginBottom: 0 }}>
                 <h2 className="card-title">
-                  <SlidersHorizontal size={17} color="var(--accent)" /> 参数调节与攻击模拟
+                  <SlidersHorizontal size={17} color="var(--accent)" /> {t('lab.controlsTitle')}
                 </h2>
                 <Button
                   id="lab-sample-btn"
@@ -718,14 +967,14 @@ export function App() {
                     void runLabPreview({ sample: true });
                   }}
                 >
-                  内置样本贴图
+                  {t('lab.sampleBtn')}
                 </Button>
               </div>
 
               <Dropzone
                 accept="image/png,image/jpeg,image/webp"
-                title="拖入测试贴图（PNG / JPG / WebP）"
-                subtitle={`当前测试图：${labFilename}（自动检验 4 层防破坏闸）`}
+                title={t('lab.dropTitle')}
+                subtitle={t('lab.dropSub', { name: labFilename })}
                 onFiles={async (files) => {
                   const file = files[0];
                   const b64 = await readFileAsBase64(file);
@@ -737,7 +986,7 @@ export function App() {
 
               <div>
                 <div className="field-label">
-                  <span>DCT 嵌入强度（Strength）</span>
+                  <span>{t('lab.strength')}</span>
                   <span style={{ fontFamily: 'var(--font-mono)' }}>{labStrength}</span>
                 </div>
                 <input
@@ -754,7 +1003,7 @@ export function App() {
 
               <div>
                 <div className="field-label">
-                  <span>模拟 JPEG 压缩质量（Quality）</span>
+                  <span>{t('lab.jpeg')}</span>
                   <span style={{ fontFamily: 'var(--font-mono)' }}>Q{labJPEG}</span>
                 </div>
                 <input
@@ -771,7 +1020,7 @@ export function App() {
 
               <div>
                 <div className="field-label">
-                  <span>模拟非 8 像素对齐裁剪偏移</span>
+                  <span>{t('lab.crop')}</span>
                   <span style={{ fontFamily: 'var(--font-mono)' }}>{labCrop}px</span>
                 </div>
                 <input
@@ -793,39 +1042,42 @@ export function App() {
                 icon={<Sparkles size={15} />}
                 onClick={() => runLabPreview()}
               >
-                重新渲染水印、20× 热力图与攻击提取
+                {t('lab.runBtn')}
               </Button>
 
               {labResult && !labResult.skipped && (
                 <div className="stack" style={{ gap: 8 }}>
                   <div className="list-item">
-                    <span>画质保底 PSNR</span>
+                    <span>{t('lab.psnrLabel')}</span>
                     <span className={`badge ${labResult.psnr >= 38 ? 'badge-ok' : 'badge-warn'}`}>
-                      {labResult.psnr.toFixed(2)} dB · {labResult.blocks_used} 块
+                      {labResult.psnr.toFixed(2)} dB · {t('lab.blocksUnit', { count: labResult.blocks_used })}
                     </span>
                   </div>
                   <div className="list-item">
-                    <span>原图盲提取</span>
+                    <span>{t('lab.cleanExtract')}</span>
                     <span className={`badge ${labResult.clean_extract?.matched ? 'badge-ok' : 'badge-danger'}`}>
                       {labResult.clean_extract?.matched
-                        ? `命中 (${Math.round((labResult.clean_extract.confidence || 0) * 100)}%)`
-                        : '未命中'}
+                        ? t('lab.hitPct', { pct: Math.round((labResult.clean_extract.confidence || 0) * 100) })
+                        : t('lab.miss')}
                     </span>
                   </div>
                   <div className="list-item">
-                    <span>模拟 JPEG Q{labResult.jpeg_attack?.quality} 压缩攻击</span>
+                    <span>{t('lab.jpegExtract', { q: labResult.jpeg_attack?.quality ?? labJPEG })}</span>
                     <span className={`badge ${labResult.jpeg_attack?.result?.matched ? 'badge-ok' : 'badge-danger'}`}>
                       {labResult.jpeg_attack?.result?.matched
-                        ? `抗压命中 (RS 纠错 ${labResult.jpeg_attack.result.ecc_fixed}B)`
-                        : '未命中'}
+                        ? t('lab.hitJpeg', { ecc: labResult.jpeg_attack.result.ecc_fixed })
+                        : t('lab.miss')}
                     </span>
                   </div>
                   <div className="list-item">
-                    <span>非对齐裁剪 ({labResult.crop_attack?.offset_x}px 偏移)</span>
+                    <span>{t('lab.cropExtract', { off: labResult.crop_attack?.offset_x ?? labCrop })}</span>
                     <span className={`badge ${labResult.crop_attack?.result?.matched ? 'badge-ok' : 'badge-danger'}`}>
                       {labResult.crop_attack?.result?.matched
-                        ? `64相位命中 (φ=${labResult.crop_attack.result.phase_x},${labResult.crop_attack.result.phase_y})`
-                        : '未命中'}
+                        ? t('lab.hitCrop', {
+                            x: labResult.crop_attack.result.phase_x,
+                            y: labResult.crop_attack.result.phase_y,
+                          })
+                        : t('lab.miss')}
                     </span>
                   </div>
                 </div>
@@ -834,14 +1086,14 @@ export function App() {
 
             <section className="card stack">
               <div className="card-header" style={{ marginBottom: 0 }}>
-                <h2 className="card-title">视觉检验与 20× 差异热力图</h2>
+                <h2 className="card-title">{t('lab.visualTitle')}</h2>
                 <SegmentedControl
                   value={labView}
                   onChange={setLabView}
                   options={[
-                    { value: 'compare_heat', label: '原图 / 热力图' },
-                    { value: 'compare_wm', label: '原图 / 水印图' },
-                    { value: 'heatmap', label: '纯热力图' },
+                    { value: 'compare_heat', label: t('lab.tabHeat') },
+                    { value: 'compare_wm', label: t('lab.tabWm') },
+                    { value: 'heatmap', label: t('lab.tabPureHeat') },
                   ]}
                 />
               </div>
@@ -849,8 +1101,10 @@ export function App() {
               {labResult?.skipped ? (
                 <div style={{ padding: 28, textAlign: 'center', color: 'var(--warn)' }}>
                   <AlertTriangle size={28} style={{ marginBottom: 8 }} />
-                  <div style={{ fontWeight: 600 }}>已触发游戏贴图 4 层防破坏闸</div>
-                  <div style={{ fontSize: 13, marginTop: 4 }}>原因：{labResult.guard_reason}（原图已零修改透传）</div>
+                  <div style={{ fontWeight: 600 }}>{t('lab.guardTriggered')}</div>
+                  <div style={{ fontSize: 13, marginTop: 4 }}>
+                    {t('lab.guardReason', { reason: labResult.guard_reason || '' })}
+                  </div>
                 </div>
               ) : labResult?.watermarked_png_b64 && labResult?.heatmap_png_b64 ? (
                 <>
@@ -858,31 +1112,29 @@ export function App() {
                     <ImageComparator
                       leftSrc={labResult.original_png_b64}
                       rightSrc={labResult.heatmap_png_b64}
-                      leftLabel="原始贴图"
-                      rightLabel="20× 差异热力图"
+                      leftLabel={t('lab.origLabel')}
+                      rightLabel={t('lab.heatLabel')}
                     />
                   )}
                   {labView === 'compare_wm' && (
                     <ImageComparator
                       leftSrc={labResult.original_png_b64}
                       rightSrc={labResult.watermarked_png_b64}
-                      leftLabel="原始贴图"
-                      rightLabel={`水印贴图 (${labResult.psnr.toFixed(1)} dB)`}
+                      leftLabel={t('lab.origLabel')}
+                      rightLabel={t('lab.wmLabel', { psnr: labResult.psnr.toFixed(1) })}
                     />
                   )}
                   {labView === 'heatmap' && (
                     <div className="compare-frame" style={{ cursor: 'default' }}>
-                      <img src={labResult.heatmap_png_b64} alt="20倍差异热力图" className="compare-img" />
+                      <img src={labResult.heatmap_png_b64} alt={t('lab.heatLabel')} className="compare-img" />
                       <span className="compare-tag" style={{ left: 10 }}>
-                        20× 放大差异热力图（Alpha 透明区与平滑区自动跳过）
+                        {t('lab.pureHeatTag')}
                       </span>
                     </div>
                   )}
                 </>
               ) : (
-                <div style={{ padding: 48, textAlign: 'center', color: 'var(--ink-muted)' }}>
-                  点击「内置样本贴图」或拖入贴图即可启动实时水印实验室
-                </div>
+                <div style={{ padding: 48, textAlign: 'center', color: 'var(--ink-muted)' }}>{t('lab.emptyHint')}</div>
               )}
             </section>
           </div>
@@ -893,14 +1145,14 @@ export function App() {
           <div className="grid-2 view-enter" style={{ alignItems: 'start' }}>
             <section className="card">
               <div className="card-header">
-                <h2 className="card-title">本地存证包列表 ({seals.length})</h2>
+                <h2 className="card-title">{t('seals.listTitle', { count: seals.length })}</h2>
                 <Button size="sm" loading={sealsLoading} icon={<RefreshCw size={13} />} onClick={refreshSeals}>
-                  刷新
+                  {t('action.refresh')}
                 </Button>
               </div>
               {seals.length === 0 ? (
                 <div style={{ padding: 28, textAlign: 'center', color: 'var(--ink-muted)', fontSize: 13.5 }}>
-                  暂无 <code>evidence_*.seal</code>。在「总览与事务」执行一次 <code>Stage Apply</code> 即可生成。
+                  {t('seals.empty')}
                 </div>
               ) : (
                 <div className="stack" style={{ gap: 10 }}>
@@ -915,7 +1167,7 @@ export function App() {
                         <div className="row" style={{ gap: 8 }}>
                           <strong style={{ fontSize: 13.5 }}>{s.build_id}</strong>
                           <span className={`badge ${s.public_ok ? 'badge-ok' : 'badge-danger'}`}>
-                            {s.public_ok ? 'SHA-256 完整' : '完整性异常'}
+                            {s.public_ok ? t('seals.publicOk') : t('seals.publicBad')}
                           </span>
                           {s.has_rfc3161 && <span className="badge badge-accent">RFC 3161</span>}
                         </div>
@@ -924,6 +1176,8 @@ export function App() {
                           <CopyChip
                             value={s.seal_sha256}
                             display={`sha256:${s.seal_sha256.slice(0, 18)}…`}
+                            copiedMsg={t('toast.copied')}
+                            copyFailedMsg={t('toast.copyFailed')}
                             onCopied={(m) => pushToast('ok', m)}
                           />
                         </div>
@@ -936,17 +1190,17 @@ export function App() {
 
             <section className="card">
               <div className="card-header">
-                <h2 className="card-title">AEAD 解密明细</h2>
-                {inspectLoading && <span className="badge badge-accent">解密校验中…</span>}
+                <h2 className="card-title">{t('seals.detailTitle')}</h2>
+                {inspectLoading && <span className="badge badge-accent">{t('seals.decrypting')}</span>}
               </div>
               {!selectedSeal ? (
                 <div style={{ padding: 36, textAlign: 'center', color: 'var(--ink-muted)', fontSize: 13.5 }}>
-                  点击左侧任意存证包，使用本地 <code>K_seal</code> 执行 AES-256-GCM AAD 验签与解密审阅。
+                  {t('seals.detailEmpty')}
                 </div>
               ) : (
                 <div className="stack" style={{ gap: 12 }}>
                   <div className="row" style={{ justifyContent: 'space-between' }}>
-                    <span className="badge badge-ok">AEAD 头部与时间绑定验证通过</span>
+                    <span className="badge badge-ok">{t('seals.aeadOk')}</span>
                     <span style={{ fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--ink-muted)' }}>
                       build_tag={selectedSeal.payload.build_tag}
                     </span>
@@ -954,10 +1208,10 @@ export function App() {
                   <table className="data-table">
                     <thead>
                       <tr>
-                        <th>资产路径</th>
-                        <th>Tag</th>
-                        <th>PSNR</th>
-                        <th>引擎</th>
+                        <th>{t('seals.colPath')}</th>
+                        <th>{t('seals.colTag')}</th>
+                        <th>{t('seals.colPsnr')}</th>
+                        <th>{t('seals.colProvider')}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -975,7 +1229,7 @@ export function App() {
                   </table>
                   {selectedSeal.payload.canaries && selectedSeal.payload.canaries.length > 0 && (
                     <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-                      已封存 <strong>{selectedSeal.payload.canaries.length}</strong> 条 JSON 受控尾数记录，用于抗 AI 改写字段的 Level 2 无键名统计举证。
+                      {t('seals.canaryNote', { count: selectedSeal.payload.canaries.length })}
                     </div>
                   )}
                 </div>
@@ -991,8 +1245,8 @@ export function App() {
               <Dropzone
                 accept="image/png,image/jpeg,image/webp,application/json,.json"
                 multiple
-                title="批量拖入疑似抄袭素材（支持重命名贴图、裁剪截图与被 AI 改键名的 JSON）"
-                subtitle="支持 PNG / JPG / WebP / JSON · 所有提取与比对均在本机离线完成"
+                title={t('forensics.dropTitle')}
+                subtitle={t('forensics.dropSub')}
                 onFiles={async (files) => {
                   const loaded = await Promise.all(
                     files.map(async (f) => ({
@@ -1002,62 +1256,76 @@ export function App() {
                     })),
                   );
                   setSuspectFiles((prev) => [...prev, ...loaded]);
-                  pushToast('info', `已加入 ${loaded.length} 个待核验素材`);
+                  pushToast('info', t('forensics.toastAdded', { count: loaded.length }));
                 }}
               />
 
-              {suspectFiles.length > 0 && (
-                <div className="row" style={{ justifyContent: 'space-between' }}>
-                  <div className="row" style={{ gap: 6 }}>
-                    {suspectFiles.map((f, idx) => (
-                      <span key={idx} className="badge badge-neutral">
-                        {f.name}
-                      </span>
-                    ))}
-                  </div>
-                  <div className="row">
-                    <Button size="sm" variant="ghost" onClick={() => { setSuspectFiles([]); setForensicsResult(null); }}>
-                      清空
-                    </Button>
-                    <Button
-                      id="run-forensics-btn"
-                      variant="primary"
-                      loading={forensicsLoading}
-                      icon={<SearchCheck size={15} />}
-                      onClick={handleRunForensics}
-                    >
-                      开始盲提取与取证比对
-                    </Button>
-                  </div>
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <div className="row" style={{ gap: 6 }}>
+                  {suspectFiles.map((f, idx) => (
+                    <span key={idx} className="badge badge-neutral">
+                      {f.name}
+                    </span>
+                  ))}
                 </div>
-              )}
+                <div className="row">
+                  <Button
+                    id="clear-forensics-btn"
+                    size="sm"
+                    variant="ghost"
+                    disabledReason={forensicsClearDisabledReason}
+                    onUnavailableClick={handleUnavailable}
+                    onClick={() => {
+                      setSuspectFiles([]);
+                      setForensicsResult(null);
+                    }}
+                  >
+                    {t('forensics.clear')}
+                  </Button>
+                  <Button
+                    id="export-html-report-btn"
+                    size="sm"
+                    disabledReason={forensicsExportDisabledReason}
+                    onUnavailableClick={handleUnavailable}
+                    icon={<Download size={14} />}
+                    onClick={handleDownloadHTMLReport}
+                  >
+                    {t('forensics.exportBtn')}
+                  </Button>
+                  <Button
+                    id="run-forensics-btn"
+                    variant="primary"
+                    loading={forensicsLoading}
+                    disabledReason={forensicsRunDisabledReason}
+                    onUnavailableClick={handleUnavailable}
+                    icon={<SearchCheck size={15} />}
+                    onClick={handleRunForensics}
+                  >
+                    {t('forensics.runBtn')}
+                  </Button>
+                </div>
+              </div>
             </section>
 
             {forensicsResult && (
               <section className="card">
                 <div className="card-header">
                   <h2 className="card-title">
-                    取证结果：{forensicsResult.report.matched_files} / {forensicsResult.report.total_files} 命中（已关联{' '}
-                    {forensicsResult.report.seals_loaded} 份存证）
+                    {t('forensics.resultTitle', {
+                      matched: forensicsResult.report.matched_files,
+                      total: forensicsResult.report.total_files,
+                      seals: forensicsResult.report.seals_loaded,
+                    })}
                   </h2>
-                  <Button
-                    id="export-html-report-btn"
-                    variant="primary"
-                    size="sm"
-                    icon={<Download size={14} />}
-                    onClick={handleDownloadHTMLReport}
-                  >
-                    导出离线 HTML 维权报告
-                  </Button>
                 </div>
 
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>疑似文件</th>
-                      <th>检测通道</th>
-                      <th>判定</th>
-                      <th>证据链明细</th>
+                      <th>{t('forensics.colFile')}</th>
+                      <th>{t('forensics.colMode')}</th>
+                      <th>{t('forensics.colVerdict')}</th>
+                      <th>{t('forensics.colDetail')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1071,9 +1339,9 @@ export function App() {
                         </td>
                         <td>
                           {r.matched ? (
-                            <span className="badge badge-ok">高置信命中</span>
+                            <span className="badge badge-ok">{t('forensics.verdictHit')}</span>
                           ) : (
-                            <span className="badge badge-neutral">未命中</span>
+                            <span className="badge badge-neutral">{t('forensics.verdictMiss')}</span>
                           )}
                         </td>
                         <td style={{ fontSize: 12.5 }}>
@@ -1086,18 +1354,24 @@ export function App() {
                               )}
                               {r.p_value !== undefined && r.p_value > 0 && (
                                 <span>
-                                  二项巧合概率 p = <code>{r.p_value.toExponential(2)}</code>（{r.matched_tails}/{r.total_candidates} 尾数命中）
+                                  {t('forensics.pvalue', {
+                                    p: r.p_value.toExponential(2),
+                                    hits: r.matched_tails ?? 0,
+                                    total: r.total_candidates ?? 0,
+                                  })}
                                 </span>
                               )}
                               {r.original_asset && (
                                 <span>
-                                  原资产：<code>{r.original_asset}</code>（批次 <code>{r.build_id}</code>）
+                                  {t('forensics.origAsset', { path: r.original_asset, buildId: r.build_id || '' })}
                                 </span>
                               )}
                               {r.seal_sha256 && (
                                 <CopyChip
                                   value={r.seal_sha256}
                                   display={`seal:${r.seal_sha256.slice(0, 16)}…`}
+                                  copiedMsg={t('toast.copied')}
+                                  copyFailedMsg={t('toast.copyFailed')}
                                   onCopied={(m) => pushToast('ok', m)}
                                 />
                               )}
@@ -1114,9 +1388,104 @@ export function App() {
             )}
           </div>
         )}
+
+        {/* TAB 6: STARTUP & ERROR LOGS */}
+        {tab === 'logs' && (
+          <div className="stack view-enter">
+            <section className="card">
+              <div className="card-header">
+                <div className="row" style={{ gap: 10 }}>
+                  <SegmentedControl
+                    value={logFilter}
+                    onChange={setLogFilter}
+                    options={[
+                      { value: 'all', label: `${t('logs.filterAll')} (${logEntries.length})` },
+                      { value: 'errors', label: `${t('logs.filterErrors')} (${warnErrorCount})` },
+                    ]}
+                  />
+                  {logFile ? (
+                    <CopyChip
+                      value={logFile}
+                      display={logFile}
+                      copiedMsg={t('toast.copied')}
+                      copyFailedMsg={t('toast.copyFailed')}
+                      onCopied={(m) => pushToast('ok', m)}
+                    />
+                  ) : (
+                    <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{t('logs.fileNone')}</span>
+                  )}
+                </div>
+                <div className="row">
+                  <Button
+                    id="logs-refresh-btn"
+                    size="sm"
+                    loading={logsLoading}
+                    icon={<RefreshCw size={13} />}
+                    onClick={refreshLogs}
+                  >
+                    {t('action.refresh')}
+                  </Button>
+                  <Button
+                    id="logs-copy-btn"
+                    size="sm"
+                    disabledReason={logEntries.length === 0 ? t('logs.copyDisabled') : undefined}
+                    onUnavailableClick={handleUnavailable}
+                    icon={<Copy size={13} />}
+                    onClick={handleCopyAllLogs}
+                  >
+                    {t('logs.copyAll')}
+                  </Button>
+                  <Button
+                    id="logs-clear-btn"
+                    size="sm"
+                    variant="ghost"
+                    disabledReason={logEntries.length === 0 ? t('logs.clearDisabled') : undefined}
+                    onUnavailableClick={handleUnavailable}
+                    icon={<Trash2 size={13} />}
+                    onClick={handleClearLogs}
+                  >
+                    {t('logs.clearBtn')}
+                  </Button>
+                </div>
+              </div>
+
+              {visibleLogs.length === 0 ? (
+                <div style={{ padding: 32, textAlign: 'center', color: 'var(--ink-muted)', fontSize: 13.5 }}>
+                  {t('logs.empty')}
+                </div>
+              ) : (
+                <div className="log-list">
+                  {[...visibleLogs].reverse().map((e) => (
+                    <div key={e.id} className="log-row" data-level={e.level}>
+                      <span style={{ color: 'var(--ink-muted)' }}>{e.time.replace('T', ' ').replace('Z', '')}</span>
+                      <span>
+                        <span
+                          className={`badge ${
+                            e.level === 'error' ? 'badge-danger' : e.level === 'warn' ? 'badge-warn' : 'badge-neutral'
+                          }`}
+                        >
+                          {e.level.toUpperCase()}
+                        </span>
+                      </span>
+                      <span style={{ color: 'var(--ink-secondary)' }}>{e.source}</span>
+                      <div style={{ wordBreak: 'break-word' }}>
+                        <strong>{e.message}</strong>
+                        {e.detail && <div style={{ color: 'var(--ink-secondary)', marginTop: 2 }}>{e.detail}</div>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
       </main>
 
-      <ToastHost toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((x) => x.id !== id))} />
+      <ToastHost
+        toasts={toasts}
+        dismissHint={t('toast.dismissHint')}
+        onDismiss={(id) => setToasts((prev) => prev.filter((x) => x.id !== id))}
+      />
     </div>
   );
 }

@@ -40,7 +40,7 @@
 | `gameseal audit <target>` | ✅ |
 | `gameseal verify <suspect> [--seal ...] [--report-html ...]` | ✅ |
 | `gameseal seal check <file>` / `inspect <file>` | ✅ |
-| `gameseal ui` | ✅（127.0.0.1 离线 5 工作区前端 + 全套 REST API） |
+| `gameseal ui [--port <n>] [--no-open] [--log-file <path>]` | ✅（127.0.0.1 离线中/英双语 6 工作区前端 + 启动/报错日志 + 自动拉起浏览器） |
 | `gameseal mcp` | ✅（只读 stdio：`gameseal_status` / `audit` / `verify` / `seal_check`） |
 
 全局参数：`--json`、`-C/--dir <project>`。

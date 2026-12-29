@@ -50,7 +50,8 @@ GameSeal 通过 `//go:embed` 将零 CDN 离线前端（[webui/](../webui)）内�
 
 | 方法与路径 | 状态 | 职责 |
 | --- | --- | --- |
-| `GET /api/v1/status` | ✅ 已实现 | 返回项目配置概览、私钥脱敏指纹、Staging 状态、存证计数 |
+| `GET /api/v1/status` | ✅ 已实现 | 返回项目配置概览、私钥脱敏指纹、Staging 状态、存证计数与日志路径 |
+| `POST /api/v1/init` | ✅ 已实现 | 在未初始化目录内直接创建 `gameseal.yaml`、0600 `.gameseal.key` 并更新 `.gitignore` |
 | `GET / PUT /api/v1/config` | ✅ 已实现 | 读取、严格校验并写回 `gameseal.yaml` |
 | `POST /api/v1/staging/apply` | ✅ 已实现 | 触发 WAL 暂存注入并生成 `evidence_*.seal` |
 | `POST /api/v1/staging/restore` | ✅ 已实现 | 引擎崩溃后一键幂等回滚源工程（含人工修改冲突保护） |
@@ -59,3 +60,10 @@ GameSeal 通过 `//go:embed` 将零 CDN 离线前端（[webui/](../webui)）内�
 | `GET /api/v1/seals` | ✅ 已实现 | 列出本地 `evidence_*.seal` 存证包及其公开校验与 RFC 3161 状态 |
 | `POST /api/v1/seals/inspect` | ✅ 已实现 | 解密查看指定存证包的资产与金丝雀明细 |
 | `POST /api/v1/forensics/verify` | ✅ 已实现 | 批量验证疑似抄袭图片/JSON，计算 Level 2 p-value 并导出离线 HTML 维权报告 |
+| `GET / DELETE /api/v1/logs` | ✅ 已实现 | 查看或清空内存启动/API/报错日志（同步持久化至系统 Cache 日志文件，自动脱敏私钥与令牌） |
+| `POST /api/v1/logs/client` | ✅ 已实现 | 记录前端未捕获异常至本地日志文件 |
+
+### 启动参数与多语言
+
+- `gameseal ui [--port <n>] [--no-open] [--log-file <path>]`：桌面环境自动打开浏览器，SSH/无头终端自动提示 `ssh -L` 转发命令。
+- 前端内置简体中文（`zh-CN`）与英语（`en-US`）多语言模块，所有不可用按钮提供明确原因悬浮与点击 Toast 反馈。

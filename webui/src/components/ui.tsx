@@ -1,5 +1,15 @@
 import React, { useRef, useState } from 'react';
-import { Check, CheckCircle2, Copy, AlertTriangle, XCircle, Loader2, MoveHorizontal, UploadCloud } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  AlertTriangle,
+  XCircle,
+  Loader2,
+  MoveHorizontal,
+  UploadCloud,
+  Info,
+} from 'lucide-react';
 
 export type ToastKind = 'ok' | 'warn' | 'error' | 'info';
 
@@ -9,15 +19,23 @@ export interface ToastItem {
   text: string;
 }
 
-export function ToastHost({ toasts, onDismiss }: { toasts: ToastItem[]; onDismiss: (id: number) => void }) {
+export function ToastHost({
+  toasts,
+  onDismiss,
+  dismissHint,
+}: {
+  toasts: ToastItem[];
+  onDismiss: (id: number) => void;
+  dismissHint: string;
+}) {
   return (
     <div className="toast-host" role="status" aria-live="polite">
       {toasts.map((t) => (
-        <div key={t.id} className="toast" onClick={() => onDismiss(t.id)} title="点击关闭">
-          {t.kind === 'ok' && <CheckCircle2 size={16} color="var(--ok)" />}
-          {t.kind === 'warn' && <AlertTriangle size={16} color="var(--warn)" />}
-          {t.kind === 'error' && <XCircle size={16} color="var(--danger)" />}
-          {t.kind === 'info' && <Check size={16} color="var(--accent)" />}
+        <div key={t.id} className="toast" onClick={() => onDismiss(t.id)} title={dismissHint}>
+          {t.kind === 'ok' && <CheckCircle2 size={16} color="var(--ok)" style={{ flexShrink: 0 }} />}
+          {t.kind === 'warn' && <AlertTriangle size={16} color="var(--warn)" style={{ flexShrink: 0 }} />}
+          {t.kind === 'error' && <XCircle size={16} color="var(--danger)" style={{ flexShrink: 0 }} />}
+          {t.kind === 'info' && <Check size={16} color="var(--accent)" style={{ flexShrink: 0 }} />}
           <span>{t.text}</span>
         </div>
       ))}
@@ -25,13 +43,24 @@ export function ToastHost({ toasts, onDismiss }: { toasts: ToastItem[]; onDismis
   );
 }
 
+/**
+ * Tactile Button with built-in feedback when unavailable:
+ * Instead of silently ignoring clicks on a native `disabled` control, passing
+ * `disabledReason` keeps the button focusable/hoverable with a clear tooltip,
+ * shakes subtly on click, and triggers `onUnavailableClick(reason)` so the user
+ * ALWAYS gets immediate, actionable feedback.
+ */
 export function Button({
   variant = 'default',
   size = 'md',
   loading = false,
   icon,
+  disabledReason,
+  onUnavailableClick,
   children,
   disabled,
+  onClick,
+  title,
   className = '',
   ...rest
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -39,7 +68,12 @@ export function Button({
   size?: 'md' | 'sm';
   loading?: boolean;
   icon?: React.ReactNode;
+  disabledReason?: string;
+  onUnavailableClick?: (reason: string) => void;
 }) {
+  const [shaking, setShaking] = useState(false);
+  const unavailable = Boolean(disabledReason) && !loading;
+
   const cls = [
     'btn',
     variant === 'primary' ? 'btn-primary' : '',
@@ -50,9 +84,31 @@ export function Button({
   ]
     .filter(Boolean)
     .join(' ');
+
+  const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (unavailable && disabledReason) {
+      e.preventDefault();
+      setShaking(true);
+      window.setTimeout(() => setShaking(false), 340);
+      onUnavailableClick?.(disabledReason);
+      return;
+    }
+    onClick?.(e);
+  };
+
   return (
-    <button className={cls} disabled={disabled || loading} {...rest}>
-      {loading ? <Loader2 size={15} className="spin" /> : icon}
+    <button
+      type={rest.type ?? 'button'}
+      className={cls}
+      disabled={Boolean(disabled) || loading}
+      aria-disabled={unavailable || Boolean(disabled) || loading}
+      data-unavailable={unavailable ? 'true' : 'false'}
+      data-shake={shaking ? 'true' : 'false'}
+      title={unavailable ? disabledReason : title}
+      onClick={handleClick}
+      {...rest}
+    >
+      {loading ? <Loader2 size={15} className="spin" /> : unavailable ? <Info size={14} /> : icon}
       {children}
     </button>
   );
@@ -61,10 +117,14 @@ export function Button({
 export function CopyChip({
   value,
   display,
+  copiedMsg = 'Copied',
+  copyFailedMsg = 'Copy failed',
   onCopied,
 }: {
   value: string;
   display?: string;
+  copiedMsg?: string;
+  copyFailedMsg?: string;
   onCopied?: (msg: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -74,10 +134,10 @@ export function CopyChip({
     try {
       await navigator.clipboard.writeText(value);
       setCopied(true);
-      onCopied?.('已复制到剪贴板');
+      onCopied?.(copiedMsg);
       window.setTimeout(() => setCopied(false), 1500);
     } catch {
-      onCopied?.('复制失败，请手动选中');
+      onCopied?.(copyFailedMsg);
     }
   };
 
@@ -87,7 +147,7 @@ export function CopyChip({
       className="copy-chip"
       data-copied={copied ? 'true' : 'false'}
       onClick={handleCopy}
-      title={`点击复制: ${value}`}
+      title={value}
     >
       <span>{display || value}</span>
       {copied ? <Check size={13} /> : <Copy size={13} />}
@@ -207,7 +267,7 @@ export function ImageComparator({
       onPointerMove={(e) => {
         if (e.buttons === 1) updatePos(e.clientX);
       }}
-      aria-label="左右拖动对比图像"
+      aria-label={`${leftLabel} / ${rightLabel}`}
     >
       <img src={rightSrc} alt={rightLabel} className="compare-img" draggable={false} />
       <img

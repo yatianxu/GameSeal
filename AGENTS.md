@@ -60,11 +60,12 @@ GameSeal 是面向独立游戏的**开源、离线、零污染**防解包编排�
 | `internal/core/canary/` | JSON 浮点微尾数（通道 A）、零宽字符（通道 B）、Level 1/2 双模式提取 |
 | `internal/core/audit/` | 发版产物与引擎配置泄漏扫描规则引擎 |
 | `internal/core/evidence/` | `evidence.seal` 三层防篡改（AES-256-GCM AAD + `seal_sha256` + RFC 3161） |
+| `internal/core/forensics/` | 盲水印 + 金丝雀 Level 1/2 统一取证验证与离线 HTML 报告导出 |
 | `internal/core/staging/` | WAL 事务暂存、原子替换、崩溃回滚 |
 | `internal/adapters/` | Unity / Godot 适配器与外部子进程 `SanitizedEnv` |
-| `internal/server/` | `127.0.0.1` 本地 Web UI 后端与安全中间件 |
+| `internal/server/` | `127.0.0.1` 本地 Web UI 后端、安全中间件与脱敏启动/错误日志 |
 | `internal/mcp/` | 只读审计型 stdio MCP Server（`mark3labs/mcp-go`） |
-| `webui/` | `//go:embed` 零 CDN 离线前端 |
+| `webui/` | `//go:embed` 零 CDN 双语（`zh-CN`/`en-US`）离线前端 |
 | `plugins/` | Unity UPM（v0.2）与 Godot `EditorExportPlugin`（v0.3）极薄钩子 |
 | `ai/` | `SKILL.md` 与引擎专项安全排查清单 |
 | `test/e2e/` | 黑盒端到端测试（build tag `e2e`）与只读夹具 `testdata/` |
@@ -76,6 +77,7 @@ GameSeal 是面向独立游戏的**开源、离线、零污染**防解包编排�
 
 ```bash
 make hooks        # 首次克隆后安装 .githooks（防私钥入库、强制 DCO 与 Conventional Commits）
+make webui        # 重新编译 webui/dist 离线前端
 make fmt          # 格式化 Go 代码
 make test         # 单元测试（含 -race）
 make e2e          # 黑盒 E2E（build tag: e2e）

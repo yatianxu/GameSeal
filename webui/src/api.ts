@@ -72,6 +72,21 @@ export interface StatusResponse {
     lock?: StagingLock;
   };
   seal_count: number;
+  log_file?: string;
+}
+
+export interface LogEntry {
+  id: number;
+  time: string;
+  level: 'info' | 'warn' | 'error';
+  source: string;
+  message: string;
+  detail?: string;
+}
+
+export interface LogsResponse {
+  log_file?: string;
+  entries: LogEntry[];
 }
 
 export interface ConfigResponse {
@@ -221,6 +236,8 @@ export interface ForensicsResponse {
 
 export const api = {
   getStatus: () => request<StatusResponse>('GET', '/api/v1/status'),
+  initProject: (projectId: string, engine: string) =>
+    request<{ config_path: string; key_fingerprint: string }>('POST', '/api/v1/init', { project_id: projectId, engine }),
   getConfig: () => request<ConfigResponse>('GET', '/api/v1/config'),
   putConfig: (yaml: string) => request<{ ok: boolean; yaml: string }>('PUT', '/api/v1/config', { yaml }),
   stageApply: (buildId?: string) => request<ApplyResult>('POST', '/api/v1/staging/apply', { build_id: buildId || '' }),
@@ -239,4 +256,8 @@ export const api = {
   inspectSeal: (file: string) => request<SealInspectResponse>('POST', '/api/v1/seals/inspect', { file }),
   verifyForensics: (files: Array<{ name: string; content_b64: string }>) =>
     request<ForensicsResponse>('POST', '/api/v1/forensics/verify', { files }),
+  getLogs: () => request<LogsResponse>('GET', '/api/v1/logs'),
+  clearLogs: () => request<{ ok: boolean }>('DELETE', '/api/v1/logs'),
+  reportClientLog: (level: 'info' | 'warn' | 'error', message: string, detail = '') =>
+    request<{ ok: boolean }>('POST', '/api/v1/logs/client', { level, message, detail }).catch(() => ({ ok: false })),
 };

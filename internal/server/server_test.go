@@ -99,3 +99,66 @@ func TestServerSecurityAndStatus(t *testing.T) {
 		t.Fatalf("embedded UI failed: %d", resp.StatusCode)
 	}
 }
+
+func TestServerLogsAndQuickInit(t *testing.T) {
+	dir := t.TempDir()
+	logPath := dir + "/ui.log"
+	srv, err := NewWithOptions(dir, Options{LogFile: logPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	defer func() { _ = srv.Shutdown(context.Background()) }()
+
+	// Logger must redact raw keys and session tokens.
+	fakeKey := "gsk_v1_" + strings.Repeat("a", 64)
+	srv.Logger().Log("error", "test", "leaked "+fakeKey, "token="+srv.Token())
+
+	base := "http://" + srv.Addr()
+	client := &http.Client{}
+
+	// Quick-init via POST /api/v1/init.
+	req, _ := http.NewRequest(http.MethodPost, base+RouteInit, strings.NewReader(`{"project_id":"quick-ui","engine":"unity"}`))
+	req.Header.Set(HeaderToken, srv.Token())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(body), "gsk_v1_") {
+		t.Fatalf("quick init failed or leaked key: status=%d body=%s", resp.StatusCode, string(body))
+	}
+
+	// Client error log + fetch logs.
+	req, _ = http.NewRequest(http.MethodPost, base+RouteClientLog, strings.NewReader(`{"level":"error","message":"client test failure","detail":"stack"}`))
+	req.Header.Set(HeaderToken, srv.Token())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("client log failed: %d", resp.StatusCode)
+	}
+
+	req, _ = http.NewRequest(http.MethodGet, base+RouteLogs, nil)
+	req.Header.Set(HeaderToken, srv.Token())
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get logs failed: %d", resp.StatusCode)
+	}
+	if strings.Contains(string(logBody), fakeKey) || strings.Contains(string(logBody), srv.Token()) {
+		t.Fatalf("logs leaked secret or session token: %s", string(logBody))
+	}
+	if !strings.Contains(string(logBody), "[REDACTED_KEY]") || !strings.Contains(string(logBody), "client test failure") {
+		t.Fatalf("expected redacted key and client log in %s", string(logBody))
+	}
+}

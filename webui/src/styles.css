@@ -236,6 +236,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 .topbar-actions {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 8px;
 }
 
@@ -307,6 +308,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   color: var(--ink-primary);
   font-size: 13.5px;
   font-weight: 550;
+  white-space: nowrap;
   cursor: pointer;
   user-select: none;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
@@ -703,6 +705,73 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   to { opacity: 1; transform: translateY(0); }
 }
 
+/* Tactile Unavailable Button Feedback (never fails silently) */
+.btn[data-unavailable="true"] {
+  opacity: 0.58;
+  cursor: help;
+  box-shadow: none;
+}
+
+.btn[data-unavailable="true"]:hover {
+  opacity: 0.78;
+  border-color: var(--warn);
+}
+
+.btn[data-shake="true"] {
+  animation: btn-shake 320ms var(--ease-spring);
+}
+
+@keyframes btn-shake {
+  0%, 100% { transform: translateX(0); }
+  22% { transform: translateX(-4px); }
+  48% { transform: translateX(4px); }
+  74% { transform: translateX(-2px); }
+}
+
+/* Log Stream Viewer */
+.log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 480px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.log-row {
+  display: grid;
+  grid-template-columns: 162px 62px 68px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-solid);
+  line-height: 1.45;
+}
+
+.log-row[data-level="error"] {
+  border-color: rgba(220, 38, 38, 0.35);
+  background: var(--danger-soft);
+}
+
+.log-row[data-level="warn"] {
+  border-color: rgba(217, 119, 6, 0.32);
+  background: var(--warn-soft);
+}
+
+.nav-badge {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
 @media (max-width: 960px) {
   .app-shell { grid-template-columns: 1fr; }
   .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--glass-border); }
@@ -710,4 +779,5 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   .grid-4, .grid-3, .grid-2 { grid-template-columns: 1fr; }
   .wal-pipeline { grid-template-columns: repeat(2, 1fr); }
   .main-area { padding: 18px 16px 40px; }
+  .log-row { grid-template-columns: 1fr; gap: 4px; }
 }
