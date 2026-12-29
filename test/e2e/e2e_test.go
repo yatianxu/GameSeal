@@ -21,8 +21,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -282,6 +287,159 @@ func TestSealCheckAndInspect(t *testing.T) {
 	}
 	if strings.Contains(out, "gsk_v1_") {
 		t.Fatalf("seal inspect leaked raw key: %s", out)
+	}
+}
+
+// TestClosedLoopProtectAttackVerifyRestore validates the full Phase 1 v0.1
+// acceptance criterion: init -> stage apply -> simulate renamed JPEG+unaligned
+// crop + AI-renamed JSON -> stage restore (byte-exact zero pollution) -> verify
+// high-confidence hit + HTML evidence report export.
+func TestClosedLoopProtectAttackVerifyRestore(t *testing.T) {
+	dir := sandbox(t, "generic_project")
+
+	// 1. Seed a rich 256x256 texture, Unity .meta sidecar, and 24-unit float JSON.
+	texPath := filepath.Join(dir, "Assets", "Textures", "boss.png")
+	metaPath := texPath + ".meta"
+	jsonPath := filepath.Join(dir, "Assets", "Config", "balance.json")
+
+	img := image.NewNRGBA(image.Rect(0, 0, 256, 256))
+	for y := range 256 {
+		for x := range 256 {
+			v1 := math.Sin(float64(x)*0.11+float64(y)*0.07) * 55
+			v2 := math.Cos(float64(x)*0.29-float64(y)*0.23) * 40
+			img.SetNRGBA(x, y, color.NRGBA{
+				R: byte(math.Max(0, math.Min(255, 128+v1))),
+				G: byte(math.Max(0, math.Min(255, 120+v2))),
+				B: byte(math.Max(0, math.Min(255, 110+(v1-v2)*0.4))),
+				A: 255,
+			})
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(texPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origTex := pngBuf.Bytes()
+	if err := os.WriteFile(texPath, origTex, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origMeta := []byte("fileFormatVersion: 2\nguid: 0011223344556677\n")
+	if err := os.WriteFile(metaPath, origMeta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	units := make([]map[string]any, 24)
+	for i := range 24 {
+		units[i] = map[string]any{
+			"id":          1000 + i,
+			"move_speed":  3.1415 + float64(i)*0.17,
+			"crit_chance": 0.1234 + float64(i)*0.013,
+			"armor_mult":  1.4567 + float64(i)*0.09,
+		}
+	}
+	origJSON, _ := json.MarshalIndent(map[string]any{"units": units}, "", "  ")
+	if err := os.WriteFile(jsonPath, origJSON, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Init + Stage Apply.
+	if _, code, out := run(t, dir, nil, "init", "--project-id", "closed-loop-game", "--engine", "unity"); code != 0 {
+		t.Fatalf("init failed: %s", out)
+	}
+	env, code, out := run(t, dir, nil, "stage", "apply", "--build-id", "rel-001", "--commit", "deadbeef")
+	if code != 0 || !env.OK {
+		t.Fatalf("stage apply failed: code=%d out=%s", code, out)
+	}
+
+	// 3. Simulate attacker ripping assets from staged build:
+	//    - Renamed JPEG Q80 + unaligned (17,23) cropped screenshot of texture
+	//    - AI-renamed JSON schema keys
+	suspectDir := filepath.Join(t.TempDir(), "suspect_pirate_game")
+	if err := os.MkdirAll(suspectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	wmBytes, err := os.ReadFile(texPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wmImg, err := png.Decode(bytes.NewReader(wmBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cropped := image.NewNRGBA(image.Rect(0, 0, 210, 204))
+	for y := range 204 {
+		for x := range 210 {
+			cropped.Set(x, y, wmImg.At(17+x, 23+y))
+		}
+	}
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, cropped, &jpeg.Options{Quality: 80}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(suspectDir, "completely_renamed_art.jpg"), jpgBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	wmJSON, err := os.ReadFile(jsonPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aiRenamedJSON := strings.NewReplacer(
+		`"units"`, `"enemies_rewritten"`,
+		`"move_speed"`, `"velocity_val"`,
+		`"crit_chance"`, `"luck_prob"`,
+		`"armor_mult"`, `"shield_factor"`,
+	).Replace(string(wmJSON))
+	if err := os.WriteFile(filepath.Join(suspectDir, "ai_rewritten_config.json"), []byte(aiRenamedJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Stage Restore -> verify 100% byte-exact zero source pollution.
+	if _, code, out := run(t, dir, nil, "stage", "restore"); code != 0 {
+		t.Fatalf("stage restore failed: code=%d out=%s", code, out)
+	}
+	gotTex, _ := os.ReadFile(texPath)
+	gotMeta, _ := os.ReadFile(metaPath)
+	gotJSON, _ := os.ReadFile(jsonPath)
+	if !bytes.Equal(gotTex, origTex) || !bytes.Equal(gotMeta, origMeta) || !bytes.Equal(gotJSON, origJSON) {
+		t.Fatal("source files were not restored byte-for-byte after stage restore")
+	}
+
+	// 5. Forensic Verify against suspect pirate build + HTML report export.
+	reportPath := filepath.Join(t.TempDir(), "forensics.html")
+	env, code, out = run(t, dir, nil, "verify", suspectDir, "--report-html", reportPath)
+	if code != 0 || !env.OK {
+		t.Fatalf("verify failed: code=%d out=%s", code, out)
+	}
+	var vrep struct {
+		TotalFiles   int `json:"total_files"`
+		MatchedFiles int `json:"matched_files"`
+	}
+	_ = json.Unmarshal(env.Data, &vrep)
+	if vrep.TotalFiles != 2 || vrep.MatchedFiles != 2 {
+		t.Fatalf("expected 2/2 forensic hits (renamed cropped JPEG + AI-renamed JSON), got %+v\nout=%s", vrep, out)
+	}
+	htmlBytes, err := os.ReadFile(reportPath)
+	if err != nil || !strings.Contains(string(htmlBytes), "MATCHED") || strings.Contains(string(htmlBytes), "gsk_v1_") {
+		t.Fatalf("invalid or leaky HTML report: err=%v", err)
+	}
+
+	// 6. Innocent file must return exit code 20 (ForensicsNoHit).
+	innocentDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(innocentDir, "clean.json"), origJSON, 0o644)
+	if _, code, _ := run(t, dir, nil, "verify", innocentDir); code != 20 {
+		t.Fatalf("innocent verify: want exit 20, got %d", code)
+	}
+
+	// 7. Audit blocking leak must return exit code 10 (AuditBlocked).
+	leakyBuild := t.TempDir()
+	_ = os.WriteFile(filepath.Join(leakyBuild, "Game.pdb"), []byte("debug"), 0o644)
+	if _, code, _ := run(t, dir, nil, "audit", leakyBuild); code != 10 {
+		t.Fatalf("leaky audit: want exit 10, got %d", code)
 	}
 }
 

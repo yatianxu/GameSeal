@@ -36,12 +36,11 @@
 | --- | --- |
 | `gameseal version` | ✅ |
 | `gameseal init --project-id <id> [--engine unity\|godot\|generic]` | ✅ |
-| `gameseal stage status` | ✅ |
+| `gameseal stage apply / restore / status` | ✅ |
+| `gameseal audit <target>` | ✅ |
+| `gameseal verify <suspect> [--seal ...] [--report-html ...]` | ✅ |
 | `gameseal seal check <file>` / `inspect <file>` | ✅ |
-| `gameseal ui` | ✅ 骨架（127.0.0.1 + Token + `/api/v1/status`） |
-| `gameseal mcp` | ✅ 骨架（只读 stdio + `gameseal_status`） |
-| `gameseal stage apply` / `restore` | 🚧 v0.1 |
-| `gameseal audit <target>` | 🚧 v0.1 |
-| `gameseal verify <suspect>` | 🚧 v0.1 |
+| `gameseal ui` | ✅（127.0.0.1 离线 5 工作区前端 + 全套 REST API） |
+| `gameseal mcp` | ✅（只读 stdio：`gameseal_status` / `audit` / `verify` / `seal_check`） |
 
 全局参数：`--json`、`-C/--dir <project>`。

@@ -13,14 +13,18 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/yatianxu/GameSeal/internal/adapters"
 	"github.com/yatianxu/GameSeal/internal/config"
+	"github.com/yatianxu/GameSeal/internal/core/audit"
 	"github.com/yatianxu/GameSeal/internal/core/crypto"
 	"github.com/yatianxu/GameSeal/internal/core/evidence"
+	"github.com/yatianxu/GameSeal/internal/core/forensics"
 	"github.com/yatianxu/GameSeal/internal/core/staging"
 	"github.com/yatianxu/GameSeal/internal/exitcode"
 	gsmcp "github.com/yatianxu/GameSeal/internal/mcp"
@@ -82,12 +86,12 @@ func Execute(args []string, stdout, stderr io.Writer) int {
 			for _, w := range res.warnings {
 				fmt.Fprintln(stderr, "warning:", w)
 			}
+			if res.human != "" {
+				fmt.Fprintln(stdout, res.human)
+			}
 			if err != nil {
 				fmt.Fprintln(stderr, "error:", err)
 				return nil
-			}
-			if res.human != "" {
-				fmt.Fprintln(stdout, res.human)
 			}
 			return nil
 		}
@@ -97,8 +101,8 @@ func Execute(args []string, stdout, stderr io.Writer) int {
 		versionCmd(wrap),
 		initCmd(wrap),
 		stageCmd(wrap),
-		notYet(wrap, "audit <target>", "Scan build artifacts and engine settings for leaks", "v0.1"),
-		notYet(wrap, "verify <suspect>", "Extract watermarks / canaries from suspect files and report", "v0.1"),
+		auditCmd(wrap),
+		verifyCmd(wrap),
 		sealCmd(wrap),
 		uiCmd(stdout, wrap),
 		mcpCmd(wrap),
@@ -154,6 +158,48 @@ func initCmd(wrap wrapper) *cobra.Command {
 
 func stageCmd(wrap wrapper) *cobra.Command {
 	c := &cobra.Command{Use: "stage", Short: "Zero-pollution WAL staging (apply / restore / status)"}
+
+	var buildID, gitCommit, evidenceDir string
+	applyCmd := &cobra.Command{
+		Use: "apply", Short: "Lock, back up, inject fingerprints, and generate evidence.seal", Args: cobra.NoArgs,
+		RunE: wrap("stage apply", func(g *globals, _ []string) (result, error) {
+			r, err := staging.ApplyWithOptions(g.dir, staging.ApplyOptions{
+				BuildID:     buildID,
+				GitCommit:   gitCommit,
+				EvidenceDir: evidenceDir,
+			})
+			if err != nil {
+				return result{}, err
+			}
+			human := fmt.Sprintf("staged build %s (images=%d skipped=%d canaries=%d)\nevidence: %s (sha256=%s)",
+				r.BuildID, r.ProtectedImages, r.SkippedImages, r.CanaryFiles, r.EvidencePath, r.SealSHA256)
+			return result{data: r, warnings: r.Warnings, human: human}, nil
+		}),
+	}
+	applyCmd.Flags().StringVar(&buildID, "build-id", "", "explicit build identifier")
+	applyCmd.Flags().StringVar(&gitCommit, "commit", "", "git commit hash recorded in evidence.seal")
+	applyCmd.Flags().StringVar(&evidenceDir, "evidence-dir", "", "override evidence output directory")
+
+	var force bool
+	restoreCmd := &cobra.Command{
+		Use: "restore", Short: "Idempotently restore the source tree after build", Args: cobra.NoArgs,
+		RunE: wrap("stage restore", func(g *globals, _ []string) (result, error) {
+			r, err := staging.RestoreWithOptions(g.dir, force)
+			if err != nil {
+				return result{}, err
+			}
+			if len(r.Conflicts) > 0 {
+				return result{
+					data:     r,
+					warnings: []string{"manual edits preserved; re-run with --force to overwrite"},
+				}, exitcode.New(exitcode.StagingLocked, fmt.Errorf("restore conflict on %d file(s)", len(r.Conflicts)))
+			}
+			human := fmt.Sprintf("restored %d file(s) (unchanged=%d, was_dirty=%v)", r.Restored, r.Unchanged, r.WasDirty)
+			return result{data: r, human: human}, nil
+		}),
+	}
+	restoreCmd.Flags().BoolVar(&force, "force", false, "overwrite manually modified files during restore")
+
 	c.AddCommand(
 		&cobra.Command{
 			Use: "status", Short: "Show staging lock state", Args: cobra.NoArgs,
@@ -162,19 +208,83 @@ func stageCmd(wrap wrapper) *cobra.Command {
 				return result{data: s, human: "staging: " + string(s.State)}, err
 			}),
 		},
-		&cobra.Command{
-			Use: "apply", Short: "Lock, back up and inject fingerprints before build", Args: cobra.NoArgs,
-			RunE: wrap("stage apply", func(g *globals, _ []string) (result, error) {
-				return result{}, staging.Apply(g.dir)
-			}),
-		},
-		&cobra.Command{
-			Use: "restore", Short: "Idempotently restore the source tree after build", Args: cobra.NoArgs,
-			RunE: wrap("stage restore", func(g *globals, _ []string) (result, error) {
-				return result{}, staging.Restore(g.dir)
-			}),
-		},
+		applyCmd,
+		restoreCmd,
 	)
+	return c
+}
+
+func auditCmd(wrap wrapper) *cobra.Command {
+	var engine string
+	c := &cobra.Command{
+		Use:   "audit <target>",
+		Short: "Scan build artifacts and engine settings for leaks (exit 10 on high severity)",
+		Args:  cobra.ExactArgs(1),
+		RunE: wrap("audit", func(g *globals, args []string) (result, error) {
+			target := args[0]
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(g.dir, target)
+			}
+			if engine == "" {
+				if cfg, err := config.Load(g.dir); err == nil {
+					engine = cfg.Engine
+				}
+			}
+			rep, err := audit.Run(context.Background(), target, engine)
+			if err != nil {
+				return result{}, err
+			}
+			_ = adapters.MergeAudit(context.Background(), target, rep.Engine, &rep)
+			human := fmt.Sprintf("audit %s (%s): high=%d warnings=%d passed=%d",
+				rep.Target, rep.Engine, len(rep.High), len(rep.Warnings), len(rep.Passed))
+			if rep.HasBlocking() {
+				return result{data: rep, human: human}, exitcode.New(exitcode.AuditBlocked, fmt.Errorf("audit blocked release: %d high-severity finding(s)", len(rep.High)))
+			}
+			return result{data: rep, human: human}, nil
+		}),
+	}
+	c.Flags().StringVar(&engine, "engine", "", "override engine (unity|godot|generic)")
+	return c
+}
+
+func verifyCmd(wrap wrapper) *cobra.Command {
+	var seals []string
+	var reportHTML string
+	c := &cobra.Command{
+		Use:   "verify <suspect>",
+		Short: "Extract watermarks / JSON canaries from suspect files and emit forensic report (exit 20 on no hit)",
+		Args:  cobra.ExactArgs(1),
+		RunE: wrap("verify", func(g *globals, args []string) (result, error) {
+			suspect := args[0]
+			if !filepath.IsAbs(suspect) {
+				suspect = filepath.Join(g.dir, suspect)
+			}
+			rep, err := forensics.VerifyPath(suspect, forensics.Options{
+				ProjectDir: g.dir,
+				SealPaths:  seals,
+			})
+			if err != nil {
+				return result{}, err
+			}
+			if reportHTML != "" {
+				html, herr := forensics.ExportHTML(rep)
+				if herr != nil {
+					return result{}, herr
+				}
+				//nolint:gosec // G306: forensic report is an exportable HTML document with no secrets.
+				if werr := os.WriteFile(reportHTML, []byte(html), 0o644); werr != nil {
+					return result{}, werr
+				}
+			}
+			human := fmt.Sprintf("verify: matched %d / %d file(s) (%d seals loaded)", rep.MatchedFiles, rep.TotalFiles, rep.SealsLoaded)
+			if rep.MatchedFiles == 0 {
+				return result{data: rep, human: human}, exitcode.New(exitcode.ForensicsNoHit, errors.New("no watermark or canary evidence matched"))
+			}
+			return result{data: rep, human: human}, nil
+		}),
+	}
+	c.Flags().StringSliceVar(&seals, "seal", nil, "explicit evidence.seal file(s) to cross-reference")
+	c.Flags().StringVar(&reportHTML, "report-html", "", "write standalone offline HTML evidence report to path")
 	return c
 }
 
@@ -216,7 +326,7 @@ func sealCmd(wrap wrapper) *cobra.Command {
 		},
 		&cobra.Command{
 			Use:   "check <file>",
-			Short: "Verify seal_sha256 offline (and AEAD integrity when the local key is present)",
+			Short: "Verify seal_sha256 offline (and AEAD + RFC 3161 when available)",
 			Args:  cobra.ExactArgs(1),
 			RunE: wrap("seal check", func(g *globals, args []string) (result, error) {
 				env, err := readSealFile(args[0])
@@ -225,6 +335,10 @@ func sealCmd(wrap wrapper) *cobra.Command {
 				}
 				if err := env.VerifyPublic(); err != nil {
 					return result{}, err
+				}
+				tsrVerified, tsrErr := env.VerifyEmbeddedTSR()
+				if tsrErr != nil {
+					return result{}, tsrErr
 				}
 				aeadVerified := false
 				if mk, err := config.LoadKey(g.dir); err == nil {
@@ -245,8 +359,9 @@ func sealCmd(wrap wrapper) *cobra.Command {
 					"public_ok":     true,
 					"aead_verified": aeadVerified,
 					"has_rfc3161":   env.RFC3161TSRB64 != "",
+					"tsr_verified":  tsrVerified,
 				}
-				human := fmt.Sprintf("seal check OK (public=true aead=%v sha256=%s)", aeadVerified, env.SealSHA256)
+				human := fmt.Sprintf("seal check OK (public=true aead=%v tsr=%v sha256=%s)", aeadVerified, tsrVerified, env.SealSHA256)
 				return result{data: data, human: human}, nil
 			}),
 		},
@@ -302,22 +417,6 @@ func mcpCmd(wrap wrapper) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: wrap("mcp", func(g *globals, _ []string) (result, error) {
 			return result{}, gsmcp.ServeStdio(g.dir, Version)
-		}),
-	}
-}
-
-func notYet(wrap wrapper, use, short, phase string) *cobra.Command {
-	name := use
-	for i, r := range use {
-		if r == ' ' {
-			name = use[:i]
-			break
-		}
-	}
-	return &cobra.Command{
-		Use: use, Short: short + " [planned " + phase + "]",
-		RunE: wrap(name, func(*globals, []string) (result, error) {
-			return result{}, fmt.Errorf("%s: not implemented yet (planned for %s)", name, phase)
 		}),
 	}
 }

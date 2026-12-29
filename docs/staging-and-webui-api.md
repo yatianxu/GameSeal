@@ -50,11 +50,12 @@ GameSeal 通过 `//go:embed` 将零 CDN 离线前端（[webui/](../webui)）内�
 
 | 方法与路径 | 状态 | 职责 |
 | --- | --- | --- |
-| `GET /api/v1/status` | ✅ 已实现 | 返回项目配置概览、私钥脱敏指纹、Staging 状态（`CLEAN` / 脏状态） |
-| `GET / PUT /api/v1/config` | 🚧 v0.1 | 读取、严格校验并写回 `gameseal.yaml` |
-| `POST /api/v1/staging/restore` | 🚧 v0.1 | 引擎崩溃后一键幂等回滚源工程 |
-| `POST /api/v1/audit/run` | 🚧 v0.1 | 扫描构建目录与引擎安全配置，返回 `high` / `warnings` / `passed` 三组明细 |
-| `POST /api/v1/lab/watermark-preview` | 🚧 v0.1 | 上传测试图预览不同强度下的 PSNR、模拟 JPEG/裁剪攻击提取结果与 20 倍差异热力图 |
-| `GET /api/v1/seals` | 🚧 v0.1 | 列出本地 `evidence_*.seal` 存证包及其公开元数据 |
-| `POST /api/v1/seals/inspect` | 🚧 v0.1 | 解密查看指定存证包的资产与金丝雀明细 |
-| `POST /api/v1/forensics/verify` | 🚧 v0.1 | 批量上传疑似抄袭图片/JSON，一键盲提取、计算 JSON Level 2 p-value 并导出独立维权报告 |
+| `GET /api/v1/status` | ✅ 已实现 | 返回项目配置概览、私钥脱敏指纹、Staging 状态、存证计数 |
+| `GET / PUT /api/v1/config` | ✅ 已实现 | 读取、严格校验并写回 `gameseal.yaml` |
+| `POST /api/v1/staging/apply` | ✅ 已实现 | 触发 WAL 暂存注入并生成 `evidence_*.seal` |
+| `POST /api/v1/staging/restore` | ✅ 已实现 | 引擎崩溃后一键幂等回滚源工程（含人工修改冲突保护） |
+| `POST /api/v1/audit/run` | ✅ 已实现 | 扫描构建目录与 Unity/Godot 配置，返回 `high` / `warnings` / `passed` 三组明细 |
+| `POST /api/v1/lab/watermark-preview` | ✅ 已实现 | 预览 PSNR、模拟 JPEG/裁剪攻击盲提取结果与 20 倍差异热力图 |
+| `GET /api/v1/seals` | ✅ 已实现 | 列出本地 `evidence_*.seal` 存证包及其公开校验与 RFC 3161 状态 |
+| `POST /api/v1/seals/inspect` | ✅ 已实现 | 解密查看指定存证包的资产与金丝雀明细 |
+| `POST /api/v1/forensics/verify` | ✅ 已实现 | 批量验证疑似抄袭图片/JSON，计算 Level 2 p-value 并导出离线 HTML 维权报告 |

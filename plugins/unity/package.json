@@ -1,0 +1,8 @@
+{
+  "name": "com.gameseal.unity",
+  "version": "0.2.0",
+  "displayName": "GameSeal Build Hook",
+  "unity": "2021.3",
+  "description": "Thin Unity UPM build hook invoking offline gameseal stage apply / restore with zero source pollution.",
+  "license": "Apache-2.0"
+}

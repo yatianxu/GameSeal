@@ -12,10 +12,13 @@ COVER_DIR  ?= $(or $(RUNNER_TEMP),$(shell mktemp -d 2>/dev/null || echo /tmp))
 
 export CGO_ENABLED ?= 0
 
-.PHONY: help build test cover e2e lint fmt fmt-check vet headers secrets licenses verify-clean hooks check clean
+.PHONY: help build webui test cover e2e lint fmt fmt-check vet headers secrets licenses verify-clean hooks check clean
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-14s\033[0m %s\n",$$1,$$2}'
+
+webui: ## Rebuild offline embedded Web UI bundle (webui/dist)
+	cd webui && npm ci && npm run build
 
 build: ## Build single static binary into bin/
 	go build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN) ./cmd/gameseal

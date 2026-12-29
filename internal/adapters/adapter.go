@@ -49,3 +49,43 @@ func SanitizedEnv(base []string) []string {
 	}
 	return out
 }
+
+// MergeAudit appends engine-specific findings from UnityAdapter or GodotAdapter
+// into rep based on engine or auto-detection.
+func MergeAudit(ctx context.Context, target, engine string, rep *audit.Report) error {
+	var adapter EngineAdapter
+	switch engine {
+	case "unity":
+		if (UnityAdapter{}).Detect(target) {
+			adapter = UnityAdapter{}
+		}
+	case "godot":
+		if (GodotAdapter{}).Detect(target) {
+			adapter = GodotAdapter{}
+		}
+	default:
+		if (UnityAdapter{}).Detect(target) {
+			adapter = UnityAdapter{}
+		} else if (GodotAdapter{}).Detect(target) {
+			adapter = GodotAdapter{}
+		}
+	}
+	if adapter == nil {
+		return nil
+	}
+	findings, err := adapter.AuditConfig(ctx, target)
+	if err != nil {
+		return err
+	}
+	for _, f := range findings {
+		switch f.Severity {
+		case audit.SeverityHigh:
+			rep.High = append(rep.High, f)
+		case audit.SeverityWarning:
+			rep.Warnings = append(rep.Warnings, f)
+		default:
+			rep.Passed = append(rep.Passed, f)
+		}
+	}
+	return nil
+}

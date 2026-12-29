@@ -12,8 +12,8 @@ GameSeal 不靠"提示词"让抄袭者的 AI 停手，而是用两道硬防线�
 1. **事前加固**：发版前审计明文配置与调试符号，编排 Obfuz / GDMaim / 引擎原生加密，废掉一键通用解包器。
 2. **事后取证**：构建期注入**密钥驱动**的频域盲水印与 JSON 数据金丝雀，留存带时间戳的 `evidence.seal`，被抄后可无原图提取、统计举证。
 
-> [!WARNING]
-> 项目处于 **v0.1 开发早期**。当前可用：`init`、`stage status`、`seal check/inspect`、`ui`（安全骨架）、`mcp`（只读骨架）、`version`；其余子命令为已规划骨架，调用会返回退出码 `1`。
+> [!NOTE]
+> **v0.1 单核闭环已完成**（纯 Go 8×8 DCT + RS(16,8) 盲水印、JSON 金丝雀 Level 1/2、WAL 零污染暂存回滚、防解包审计、`evidence.seal` 三层存证、离线 5 工作区 Web UI），并已就绪 v0.2 Unity UPM 钩子 + 只读 MCP 与 v0.3 Godot 导出插件 / 外部水印 Provider。
 
 ## 架构：单核三壳
 

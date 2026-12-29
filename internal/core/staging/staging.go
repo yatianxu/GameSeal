@@ -73,12 +73,3 @@ func GetStatus(project string) (Status, error) {
 	st.Lock, st.State, st.Dirty = &l, l.State, true
 	return st, nil
 }
-
-// ErrNotImplemented marks roadmap features not yet delivered.
-var ErrNotImplemented = errors.New("not implemented yet (Phase 1 / v0.1 roadmap)")
-
-// Apply locks, backs up and injects fingerprints. TODO(v0.1).
-func Apply(project string) error { return ErrNotImplemented }
-
-// Restore idempotently restores the source tree. TODO(v0.1).
-func Restore(project string) error { return ErrNotImplemented }
