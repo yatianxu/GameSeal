@@ -22,7 +22,7 @@ jobs:
           go test -count=1 ./...
           go test -tags e2e -count=1 ./test/e2e/...
           bash scripts/check-clean-tree.sh
-      - uses: goreleaser/goreleaser-action@v6
+      - uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
           args: release --clean
