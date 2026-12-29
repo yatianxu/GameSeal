@@ -41,6 +41,8 @@ type Config struct {
 	Watermark WatermarkCfg `yaml:"watermark"`
 	Canary    CanaryCfg    `yaml:"canary"`
 	Evidence  EvidenceCfg  `yaml:"evidence"`
+	Providers ProvidersCfg `yaml:"providers,omitempty"`
+	Build     BuildCfg     `yaml:"build,omitempty"`
 }
 
 type AssetsCfg struct {
@@ -49,8 +51,9 @@ type AssetsCfg struct {
 }
 
 type WatermarkCfg struct {
-	Enabled bool    `yaml:"enabled"`
-	MinPSNR float64 `yaml:"min_psnr"`
+	Enabled  bool    `yaml:"enabled"`
+	MinPSNR  float64 `yaml:"min_psnr"`
+	Provider string  `yaml:"provider,omitempty"` // builtin-dct (default) | blind_watermark
 }
 
 type CanaryCfg struct {
@@ -61,6 +64,19 @@ type CanaryCfg struct {
 type EvidenceCfg struct {
 	OutputDir     string `yaml:"output_dir"`
 	RFC3161TSAURL string `yaml:"rfc3161_tsa_url"`
+}
+
+// ProvidersCfg configures optional external CLI subprocess tools (strictly
+// process-isolated per PRD §7 license isolation).
+type ProvidersCfg struct {
+	BlindWatermarkCmd string `yaml:"blind_watermark_cmd,omitempty"`
+	StyleShieldCmd    string `yaml:"style_shield_cmd,omitempty"` // optional Mist / Glaze CLI wrapper
+}
+
+// BuildCfg holds optional release packaging settings for `gameseal wrap` and
+// the Web UI Release Pipeline.
+type BuildCfg struct {
+	Command string `yaml:"command,omitempty"`
 }
 
 var projectIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,63}$`)
@@ -75,7 +91,7 @@ func Default(projectID, engine string) Config {
 			Include: []string{"**/*.png", "**/*.jpg", "**/*.json"},
 			Exclude: []string{"**/*_normal.*", "**/*_mask.*", "**/*.meta", "**/*.import"},
 		},
-		Watermark: WatermarkCfg{Enabled: true, MinPSNR: 38},
+		Watermark: WatermarkCfg{Enabled: true, MinPSNR: 38, Provider: "builtin-dct"},
 		Canary:    CanaryCfg{FloatTail: true, ZeroWidth: false},
 		Evidence:  EvidenceCfg{OutputDir: "evidence"},
 	}
@@ -97,6 +113,11 @@ func (c Config) Validate() error {
 	}
 	if c.Watermark.MinPSNR < 30 || c.Watermark.MinPSNR > 60 {
 		errs = append(errs, "watermark.min_psnr must be within [30,60]")
+	}
+	switch c.Watermark.Provider {
+	case "", "builtin-dct", "blind_watermark":
+	default:
+		errs = append(errs, "watermark.provider must be builtin-dct or blind_watermark")
 	}
 	if _, err := assets.NewMatcher(c.Assets.Include, c.Assets.Exclude); err != nil {
 		errs = append(errs, err.Error())

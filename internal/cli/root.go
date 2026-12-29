@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/yatianxu/GameSeal/internal/core/crypto"
 	"github.com/yatianxu/GameSeal/internal/core/evidence"
 	"github.com/yatianxu/GameSeal/internal/core/forensics"
+	"github.com/yatianxu/GameSeal/internal/core/protect"
 	"github.com/yatianxu/GameSeal/internal/core/staging"
 	"github.com/yatianxu/GameSeal/internal/exitcode"
 	gsmcp "github.com/yatianxu/GameSeal/internal/mcp"
@@ -100,6 +103,9 @@ func Execute(args []string, stdout, stderr io.Writer) int {
 	root.AddCommand(
 		versionCmd(wrap),
 		initCmd(wrap),
+		doctorCmd(wrap),
+		protectCmd(wrap),
+		wrapCmd(stdout, stderr, wrap),
 		stageCmd(wrap),
 		auditCmd(wrap),
 		verifyCmd(wrap),
@@ -471,4 +477,184 @@ func mcpCmd(wrap wrapper) *cobra.Command {
 			return result{}, gsmcp.ServeStdio(g.dir, Version)
 		}),
 	}
+}
+
+func doctorCmd(wrap wrapper) *cobra.Command {
+	return &cobra.Command{
+		Use:   "doctor",
+		Short: "Inspect project assets, built-in engines, external tools (Obfuz/GDMaim/blind_watermark/Mist), and packaging readiness",
+		Args:  cobra.NoArgs,
+		RunE: wrap("doctor", func(g *globals, _ []string) (result, error) {
+			var cfgPtr *config.Config
+			if cfg, err := config.Load(g.dir); err == nil {
+				cfgPtr = &cfg
+			}
+			tc := adapters.InspectToolchain(context.Background(), g.dir, cfgPtr)
+			var scan *protect.ScanReport
+			if s, err := protect.ScanProject(g.dir); err == nil {
+				scan = &s
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, "GameSeal Doctor (%s)\n", tc.Engine)
+			if scan != nil {
+				fmt.Fprintf(&b, "  Assets    : protectable_images=%d guarded_skipped=%d canary_json=%d\n",
+					scan.ProtectableImages, scan.GuardedImages, scan.CanaryJSONFiles)
+			} else {
+				fmt.Fprintf(&b, "  Assets    : project not initialized yet (run `gameseal init`)\n")
+			}
+			fmt.Fprintf(&b, "  Watermark : provider=%s\n", tc.ActiveWMProvider)
+			fmt.Fprintf(&b, "  External  :\n")
+			for _, w := range tc.ExternalWheels {
+				state := "missing"
+				if w.Active {
+					state = "active"
+				} else if w.Detected {
+					state = "detected"
+				}
+				fmt.Fprintf(&b, "    - %-30s [%s] (%s, %s)\n", w.Name, state, w.License, w.Isolation)
+			}
+			fmt.Fprintf(&b, "  Wrap cmd  : %s\n", tc.Packaging.WrapCommand)
+			return result{
+				data: map[string]any{
+					"toolchain": tc,
+					"scan":      scan,
+				},
+				human: strings.TrimSpace(b.String()),
+			}, nil
+		}),
+	}
+}
+
+func protectCmd(wrap wrapper) *cobra.Command {
+	var outPath, buildID string
+	var includeHeatmap bool
+	c := &cobra.Command{
+		Use:   "protect <file-or-dir>",
+		Short: "Protect images/JSON and export copies (or a .zip) + evidence.seal without touching original files",
+		Args:  cobra.ExactArgs(1),
+		RunE: wrap("protect", func(g *globals, args []string) (result, error) {
+			if outPath == "" {
+				return result{}, exitcode.New(exitcode.Usage, errors.New("-o / --out output directory or .zip path is required"))
+			}
+			src := args[0]
+			if !filepath.IsAbs(src) {
+				src = filepath.Join(g.dir, src)
+			}
+			dst := outPath
+			if !filepath.IsAbs(dst) {
+				dst = filepath.Join(g.dir, dst)
+			}
+			res, err := protect.ProtectPath(src, dst, protect.Options{
+				ProjectDir:     g.dir,
+				BuildID:        buildID,
+				IncludeHeatmap: includeHeatmap,
+			})
+			if err != nil {
+				return result{}, err
+			}
+			human := fmt.Sprintf("protected -> %s (images=%d skipped=%d canaries=%d, seal=%s)",
+				dst, res.ProtectedImages, res.SkippedImages, res.CanaryFiles, res.SealFile)
+			return result{data: res, human: human}, nil
+		}),
+	}
+	c.Flags().StringVarP(&outPath, "out", "o", "", "output directory or .zip path (originals are never modified)")
+	c.Flags().StringVar(&buildID, "build-id", "", "optional build identifier")
+	c.Flags().BoolVar(&includeHeatmap, "heatmap", false, "also export 20x difference heatmap PNGs")
+	return c
+}
+
+func wrapCmd(stdout, stderr io.Writer, wrap wrapper) *cobra.Command {
+	var buildID, gitCommit string
+	var skipAudit bool
+	c := &cobra.Command{
+		Use:   "wrap [--build-id <id>] [--skip-audit] -- <build-command...>",
+		Short: "Run full zero-pollution build loop: audit -> stage apply -> build command -> guaranteed stage restore",
+		RunE: wrap("wrap", func(g *globals, args []string) (result, error) {
+			if len(args) == 0 {
+				if cfg, err := config.Load(g.dir); err == nil && strings.TrimSpace(cfg.Build.Command) != "" {
+					args = strings.Fields(cfg.Build.Command)
+				}
+			}
+			if len(args) == 0 {
+				return result{}, exitcode.New(exitcode.Usage, errors.New("build command required after `--` (or configure build.command in gameseal.yaml)"))
+			}
+
+			// 1. Optional pre-release audit.
+			if !skipAudit {
+				engine := ""
+				if cfg, err := config.Load(g.dir); err == nil {
+					engine = cfg.Engine
+				}
+				rep, err := audit.Run(context.Background(), g.dir, engine)
+				if err != nil {
+					return result{}, err
+				}
+				_ = adapters.MergeAudit(context.Background(), g.dir, rep.Engine, &rep)
+				if rep.HasBlocking() {
+					return result{data: map[string]any{"audit": rep}}, exitcode.New(exitcode.AuditBlocked, fmt.Errorf("wrap aborted: pre-release audit found %d blocking leak(s) (pass --skip-audit to override)", len(rep.High)))
+				}
+			}
+
+			// 2. Stage Apply (WAL lock + backup + watermark/canary + evidence.seal).
+			applyRes, err := staging.ApplyWithOptions(g.dir, staging.ApplyOptions{
+				BuildID:   buildID,
+				GitCommit: gitCommit,
+			})
+			if err != nil {
+				return result{}, err
+			}
+
+			// 3. Always restore source tree even if build command fails or receives SIGINT.
+			var restoreRes staging.RestoreResult
+			var restoreErr error
+			restored := false
+			doRestore := func() {
+				if restored {
+					return
+				}
+				restored = true
+				restoreRes, restoreErr = staging.RestoreWithOptions(g.dir, false)
+			}
+			defer doRestore()
+
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			//nolint:gosec // G204: executing the developer's explicit build command is the sole purpose of `gameseal wrap`.
+			cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+			cmd.Dir = g.dir
+			cmd.Env = adapters.SanitizedEnv(os.Environ())
+			if !g.json {
+				cmd.Stdout = stdout
+				cmd.Stderr = stderr
+			}
+			buildErr := cmd.Run()
+			doRestore()
+
+			data := map[string]any{
+				"apply":   applyRes,
+				"restore": restoreRes,
+				"command": args,
+			}
+			if restoreErr != nil {
+				if buildErr != nil {
+					return result{data: data}, fmt.Errorf("build failed (%w) and restore failed: %w", buildErr, restoreErr)
+				}
+				return result{data: data}, fmt.Errorf("build succeeded but restore failed: %w", restoreErr)
+			}
+			if len(restoreRes.Conflicts) > 0 {
+				return result{data: data}, exitcode.New(exitcode.StagingLocked, fmt.Errorf("restore conflict on %d file(s) after build", len(restoreRes.Conflicts)))
+			}
+			if buildErr != nil {
+				return result{data: data}, fmt.Errorf("build command failed (source tree was cleanly restored): %w", buildErr)
+			}
+			human := fmt.Sprintf("wrap complete: build %s succeeded, source tree 100%% restored (%d file(s)), evidence=%s",
+				applyRes.BuildID, restoreRes.Restored, applyRes.EvidencePath)
+			return result{data: data, human: human}, nil
+		}),
+	}
+	c.Flags().StringVar(&buildID, "build-id", "", "explicit build identifier")
+	c.Flags().StringVar(&gitCommit, "commit", "", "git commit hash recorded in evidence.seal")
+	c.Flags().BoolVar(&skipAudit, "skip-audit", false, "skip pre-release leak audit before staging")
+	return c
 }

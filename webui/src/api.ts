@@ -106,11 +106,19 @@ export interface ApplyResult {
   warnings?: string[];
 }
 
+export interface RestoredFileProof {
+  rel_path: string;
+  original_sha256: string;
+  restored_sha256: string;
+  byte_exact: boolean;
+}
+
 export interface RestoreResult {
   was_dirty: boolean;
   restored: number;
   unchanged: number;
   conflicts: string[];
+  verified_files?: RestoredFileProof[];
 }
 
 export interface AuditFinding {
@@ -161,6 +169,110 @@ export interface LabPreviewResponse {
   clean_extract?: WatermarkExtractResult;
   jpeg_attack?: { quality: number; result: WatermarkExtractResult };
   crop_attack?: { offset_x: number; offset_y: number; width: number; height: number; result: WatermarkExtractResult };
+}
+
+export interface ScannedAsset {
+  rel_path: string;
+  kind: 'image' | 'json';
+  size_bytes: number;
+  width?: number;
+  height?: number;
+  float_count?: number;
+  action: 'protect' | 'skip_guarded' | 'skip_no_floats';
+  guard_reason?: string;
+}
+
+export interface ScanReport {
+  project_id: string;
+  engine: string;
+  protectable_images: number;
+  guarded_images: number;
+  canary_json_files: number;
+  total_bytes: number;
+  items: ScannedAsset[];
+}
+
+export interface JSONDiffResult {
+  filename: string;
+  original_json: string;
+  protected_json: string;
+  mutated_count: number;
+  max_rel_error_pct: number;
+  entries: Array<{
+    json_path: string;
+    original: number;
+    watermarked: number;
+    rel_error_pct: number;
+    controlled_tail: string;
+  }>;
+  simulated_p_value: number;
+  level2_matched: boolean;
+}
+
+export interface BatchProtectResponse {
+  zip_name: string;
+  zip_b64: string;
+  result: {
+    project_id: string;
+    build_id: string;
+    build_tag: number;
+    seal_file: string;
+    seal_sha256: string;
+    protected_images: number;
+    skipped_images: number;
+    canary_files: number;
+    canary_records: number;
+    items: Array<{
+      rel_path: string;
+      kind: string;
+      status: string;
+      guard_reason?: string;
+      psnr?: number;
+      mutated_floats?: number;
+      original_sha256: string;
+      protected_sha256: string;
+      provider: string;
+    }>;
+  };
+}
+
+export interface ToolchainReport {
+  engine: string;
+  active_wm_provider: string;
+  builtin_libraries: Array<{
+    module: string;
+    license: string;
+    role_zh: string;
+    role_en: string;
+    status: string;
+  }>;
+  external_wheels: Array<{
+    id: string;
+    name: string;
+    category: string;
+    license: string;
+    isolation: string;
+    detected: boolean;
+    active: boolean;
+    summary_zh: string;
+    summary_en: string;
+    protects_zh: string;
+    protects_en: string;
+    setup_hint_zh: string;
+    setup_hint_en: string;
+    install_cmd?: string;
+    config_snippet?: string;
+  }>;
+  packaging: {
+    engine: string;
+    wrap_command: string;
+    checklist_zh: string[];
+    checklist_en: string[];
+    has_build_cmd: boolean;
+    build_command?: string;
+  };
+  next_action_zh: string;
+  next_action_en: string;
 }
 
 export interface SealSummary {
@@ -244,6 +356,7 @@ export const api = {
   stageRestore: (force = false) => request<RestoreResult>('POST', '/api/v1/staging/restore', { force }),
   runAudit: (target: string, engine: string) => request<AuditResponse>('POST', '/api/v1/audit/run', { target, engine }),
   previewWatermark: (payload: {
+    rel_path?: string;
     image_b64?: string;
     filename?: string;
     strength?: number;
@@ -252,8 +365,28 @@ export const api = {
     crop_offset?: number;
     use_sample?: boolean;
   }) => request<LabPreviewResponse>('POST', '/api/v1/lab/watermark-preview', payload),
+  scanAssets: () => request<ScanReport>('GET', '/api/v1/assets/scan'),
+  previewJSON: (payload: { rel_path?: string; filename?: string; content?: string }) =>
+    request<JSONDiffResult>('POST', '/api/v1/assets/preview-json', payload),
+  protectBatch: (payload: {
+    use_project?: boolean;
+    include_heatmap?: boolean;
+    strength?: number;
+    build_id?: string;
+    files?: Array<{ name: string; content_b64: string }>;
+  }) => request<BatchProtectResponse>('POST', '/api/v1/assets/protect-batch', payload),
+  getToolchain: () => request<ToolchainReport>('GET', '/api/v1/toolchain'),
+  generateGodotPCKKey: () => request<{ key_hex: string; snippet: string }>('POST', '/api/v1/toolchain/godot-pck-key'),
+  runConfiguredBuild: () => request<{ ok: boolean; command: string; output: string }>('POST', '/api/v1/build/run'),
   listSeals: () => request<{ seals: SealSummary[] }>('GET', '/api/v1/seals'),
   inspectSeal: (file: string) => request<SealInspectResponse>('POST', '/api/v1/seals/inspect', { file }),
+  downloadSealBlob: async (file: string): Promise<Blob> => {
+    const res = await fetch(`/api/v1/seals/download?file=${encodeURIComponent(file)}`, {
+      headers: { 'X-GameSeal-Token': sessionToken },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.blob();
+  },
   verifyForensics: (files: Array<{ name: string; content_b64: string }>) =>
     request<ForensicsResponse>('POST', '/api/v1/forensics/verify', { files }),
   getLogs: () => request<LogsResponse>('GET', '/api/v1/logs'),

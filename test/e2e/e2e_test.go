@@ -443,6 +443,138 @@ func TestClosedLoopProtectAttackVerifyRestore(t *testing.T) {
 	}
 }
 
+// TestDoctorProtectAndWrapGuaranteedRestore validates the new indie-dev UX
+// commands: `doctor`, non-destructive `protect` (dir + zip + heatmap), and
+// `wrap` (guaranteed byte-exact restore on BOTH success and build failure).
+func TestDoctorProtectAndWrapGuaranteedRestore(t *testing.T) {
+	dir := sandbox(t, "generic_project")
+
+	// Seed a 256x256 texture + 20-unit float JSON.
+	texPath := filepath.Join(dir, "Assets", "Textures", "hero.png")
+	jsonPath := filepath.Join(dir, "Assets", "Config", "stats.json")
+	if err := os.MkdirAll(filepath.Dir(texPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewNRGBA(image.Rect(0, 0, 256, 256))
+	for y := range 256 {
+		for x := range 256 {
+			v := math.Sin(float64(x)*0.13+float64(y)*0.09)*52 + 128
+			w := math.Cos(float64(x)*0.21-float64(y)*0.17)*44 + 122
+			img.SetNRGBA(x, y, color.NRGBA{
+				R: byte(math.Max(0, math.Min(255, v))),
+				G: byte(math.Max(0, math.Min(255, w))),
+				B: 118,
+				A: 255,
+			})
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	origTex := pngBuf.Bytes()
+	if err := os.WriteFile(texPath, origTex, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	units := make([]map[string]any, 20)
+	for i := range 20 {
+		units[i] = map[string]any{
+			"hp":    100.25 + float64(i)*7.5,
+			"speed": 3.25 + float64(i)*0.15,
+		}
+	}
+	origJSON, _ := json.MarshalIndent(map[string]any{"units": units}, "", "  ")
+	if err := os.WriteFile(jsonPath, origJSON, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, code, out := run(t, dir, nil, "init", "--project-id", "ux-loop-game", "--engine", "godot"); code != 0 {
+		t.Fatalf("init failed: %s", out)
+	}
+
+	// 1. `gameseal doctor --json` must report built-in libs, 4 external wheels, and Godot packaging guide.
+	env, code, out := run(t, dir, nil, "doctor")
+	if code != 0 || !env.OK {
+		t.Fatalf("doctor failed: code=%d out=%s", code, out)
+	}
+	for _, needle := range []string{"Obfuz", "GDMaim", "blind_watermark", "Mist / Glaze", "gameseal wrap"} {
+		if !strings.Contains(out, needle) {
+			t.Fatalf("doctor output missing %q: %s", needle, out)
+		}
+	}
+
+	// 2. `gameseal protect` to directory AND to .zip must never modify originals,
+	//    and exported assets must verify with high confidence.
+	outDir := filepath.Join(t.TempDir(), "protected_dir")
+	env, code, out = run(t, dir, nil, "protect", filepath.Join(dir, "Assets"), "-o", outDir, "--heatmap", "--build-id", "exp-01")
+	if code != 0 || !env.OK {
+		t.Fatalf("protect dir failed: code=%d out=%s", code, out)
+	}
+	gotTex, _ := os.ReadFile(texPath)
+	gotJSON, _ := os.ReadFile(jsonPath)
+	if !bytes.Equal(gotTex, origTex) || !bytes.Equal(gotJSON, origJSON) {
+		t.Fatal("protect modified original source files")
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "evidence_exp-01.seal")); err != nil {
+		t.Fatalf("missing exported seal in outDir: %v", err)
+	}
+	// Verify exported protected texture & JSON against the exported evidence seal.
+	env, code, out = run(t, dir, nil, "verify", outDir, "--seal", filepath.Join(outDir, "evidence_exp-01.seal"))
+	if code != 0 || !env.OK {
+		t.Fatalf("verify on protect output failed: code=%d out=%s", code, out)
+	}
+
+	outZip := filepath.Join(t.TempDir(), "protected.zip")
+	if _, code, out := run(t, dir, nil, "protect", filepath.Join(dir, "Assets"), "-o", outZip, "--build-id", "exp-02"); code != 0 {
+		t.Fatalf("protect zip failed: code=%d out=%s", code, out)
+	}
+	if st, err := os.Stat(outZip); err != nil || st.Size() < 100 {
+		t.Fatalf("expected non-empty zip at %s: err=%v", outZip, err)
+	}
+
+	// 3. `gameseal wrap` with succeeding command -> sees staged (watermarked) files during build, restores byte-exact afterward.
+	copiedDuringBuild := filepath.Join(t.TempDir(), "built_hero.png")
+	shellCmd := "cp"
+	shellArgs := []string{"wrap", "--build-id", "wrap-ok", "--skip-audit", "--", shellCmd, texPath, copiedDuringBuild}
+	if runtime.GOOS == "windows" {
+		shellArgs = []string{"wrap", "--build-id", "wrap-ok", "--skip-audit", "--", "cmd", "/c", "copy", "/Y", texPath, copiedDuringBuild}
+	}
+	env, code, out = run(t, dir, nil, shellArgs...)
+	if code != 0 || !env.OK {
+		t.Fatalf("wrap success failed: code=%d out=%s", code, out)
+	}
+	builtTex, err := os.ReadFile(copiedDuringBuild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(builtTex, origTex) {
+		t.Fatal("wrapped build command should have seen watermarked texture, not unmodified original")
+	}
+	afterTex, _ := os.ReadFile(texPath)
+	if !bytes.Equal(afterTex, origTex) {
+		t.Fatal("source texture was not restored byte-for-byte after wrap")
+	}
+
+	// 4. `gameseal wrap` with FAILING build command -> non-zero exit, STILL restores source files and returns CLEAN!
+	failArgs := []string{"wrap", "--build-id", "wrap-fail", "--skip-audit", "--", "sh", "-c", "exit 7"}
+	if runtime.GOOS == "windows" {
+		failArgs = []string{"wrap", "--build-id", "wrap-fail", "--skip-audit", "--", "cmd", "/c", "exit", "7"}
+	}
+	_, code, out = run(t, dir, nil, failArgs...)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit when wrapped build command fails, got 0: %s", out)
+	}
+	afterFailTex, _ := os.ReadFile(texPath)
+	afterFailJSON, _ := os.ReadFile(jsonPath)
+	if !bytes.Equal(afterFailTex, origTex) || !bytes.Equal(afterFailJSON, origJSON) {
+		t.Fatal("source files were NOT restored after failed wrap command")
+	}
+	env, code, _ = run(t, dir, nil, "stage", "status")
+	if code != 0 || !strings.Contains(string(env.Data), `"CLEAN"`) {
+		t.Fatalf("expected CLEAN staging state after failed wrap, got %s", string(env.Data))
+	}
+}
+
 // hashTree returns a stable digest of every path + content under root.
 func hashTree(root string) (string, error) {
 	var paths []string

@@ -95,32 +95,56 @@ Press Ctrl+C to stop.
 > # 3. 本机浏览器打开终端打印的 http://127.0.0.1:8765/#token=...
 > ```
 
-Web UI 内置 6 大离线工作区（支持右上角 `中 / EN` 语言切换、浅/深色主题、快捷键 `1`–`6`，且每个不可用按钮均有原因提示与反馈）：
-1. **总览与事务**：一键初始化未初始化目录、脱敏私钥指纹、WAL 状态机、一键 Apply / 安全回滚、`gameseal.yaml` 在线校验保存；
-2. **发版体检**：一键扫描目录，按高危阻断 / 安全告警 / 已通过三组呈现与修复建议；
-3. **水印实验室**：内置样本图或拖入贴图，实时调节 DCT 强度、预览 **PSNR**、左右滑动对比 **20× 差异热力图**、测试 JPEG 压缩与非对齐裁剪攻击盲提取；
-4. **存证保险箱**：浏览本地 `evidence_*.seal`，校验 SHA-256 与 RFC 3161，使用本地私钥解密审阅资产与金丝雀记录；
-5. **维权取证**：批量拖入疑似抄袭贴图与被 AI 改过键名的 JSON，自动执行无原图盲提取与 Level 2 统计 $p$-value 比对，一键导出离线 HTML 维权报告；
-6. **启动与错误日志**：实时查看服务端启动日志、API 请求与前后端报错记录（自动脱敏私钥与令牌）。
+Web UI 内置 5 大向导式离线工作区（支持右上角 `中 / EN` 语言切换、浅/深色主题、快捷键 `1`–`5`，且每个不可用按钮均有原因提示与反馈）：
+1. **资产快处与导出（默认页）**：自动扫描工程内所有贴图与 JSON 配置表（标出 4 层闸自动跳过的法线/像素画/小图）；点击任意资产即可左右滑动看 **20× 差异热力图** 与 **JSON 浮点数前后 Diff**，直接下载**带水印成品 PNG / 20× 热力图 / 加料 JSON** 或**一键导出整包受保护 ZIP + `evidence.seal`**（绝不修改原文件）；
+2. **加密发版向导（4 步零污染闭环）**：按 **① 发版前防解包体检 → ② 安全备份并暂存注入 → ③ 执行最后一步加密打包（含引擎专项清单与 `gameseal wrap` 托管命令） → ④ 一键安全还原并逐文件核验 SHA-256** 四步推进，打包完可一键下载最新 `evidence.seal`；
+3. **加固与工具链（PRD §7 全家桶）**：集中展示 6 大内置纯 Go 库与 4 大外部编排轮子（**Obfuz**、**GDMaim + Godot PCK AES-256**、**blind_watermark**、**Mist / Glaze**）的实时就绪状态、许可证隔离标签与配置代码片段，内置 **Godot `.pck` 256-bit 加密密钥生成器**；
+4. **维权取证中心**：批量拖入疑似抄袭贴图与被 AI 改过键名的 JSON，盲提取水印 + 计算 Level 2 $p$-value + 导出离线 HTML 维权报告，并管理本地 `evidence_*.seal` 存证保险箱（支持 AEAD 解密审阅与一键下载 `.seal`）；
+5. **配置与运行日志**：在线校验编辑 `gameseal.yaml`（含外部 Provider 与 `build.command`），实时查看自动脱敏的服务端启动、API 与前后端报错日志。
 
 ---
 
-### 3. 构建期零污染注入与幂等回滚（CLI / CI）
+### 3. 一键导出受保护资产（不改原文件）与一键托管打包（CLI / CI）
+
+**场景 A：想先单独给几张立绘或整个素材目录加盲水印并直接拿走成品（零修改源工程）**
+
+```bash
+# 导出到目标目录或 .zip（附带 20× 热力图与对应 evidence.seal，源目录 100% 不动）
+gameseal protect ./Assets -o ./protected-assets.zip --heatmap --build-id v1.0.0
+```
+
+**场景 B：发版前查看外部工具链与引擎加密打包清单**
+
+```bash
+gameseal doctor --json
+```
+
+**场景 C：推荐发版姿势 — 一条 `gameseal wrap` 全自动完成「体检 → 注入 → 加密打包 → 无论成败 100% 强制还原」**
+
+```bash
+# Unity IL2CPP + Obfuz 示例
+gameseal wrap --build-id v1.0.0 -- Unity -batchmode -quit -executeMethod BuildScript.BuildRelease
+
+# Godot 4 + PCK AES-256 + GDMaim 示例
+gameseal wrap --build-id v1.0.0 -- godot --headless --export-release "Windows Desktop" build/game.exe
+```
+
+**场景 D：手动分步控制 Staging WAL 事务**
 
 ```bash
 # 1) 构建前：加排他锁 → 按原哈希备份 → 注入盲水印与 JSON 金丝雀 → 生成 evidence_<build_id>.seal
 gameseal stage apply --build-id v1.0.0 --commit "$(git rev-parse --short HEAD)"
 
-# 2) 执行你的引擎打包（Unity / Godot 等）...
+# 2) 在 Unity / Godot 编辑器中执行最终加密打包...
 
-# 3) 构建后（或崩溃后）：100% 幂等还原源工程（保留人工修改冲突，不触碰 .meta / .import）
+# 3) 构建后（或崩溃后）：100% 幂等还原源工程并逐文件核验原 SHA-256（保留人工修改冲突，绝不触碰 .meta / .import）
 gameseal stage restore
 
 # 查看当前 Staging 锁状态
 gameseal stage status --json
 ```
 
-> 在 CI/CD 中无需 `.gameseal.key` 文件，直接通过平台 Secret 注入环境变量 `GAMESEAL_SECRET=gsk_v1_…` 即可。
+> 在 CI/CD 中无需 `.gameseal.key` 文件，直接通过平台 Secret 注入环境变量 `GAMESEAL_SECRET=gsk_v1_…` 即可；`gameseal wrap` 启动你的打包命令时会自动用 `SanitizedEnv` 剥离 `GAMESEAL_SECRET`，防止泄露给第三方构建脚本。
 
 ---
 

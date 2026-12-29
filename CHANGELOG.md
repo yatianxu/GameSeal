@@ -22,5 +22,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/); versioning:
 - `internal/mcp`: complete read-only stdio MCP server (`gameseal_status`, `gameseal_audit`, `gameseal_verify`, `gameseal_seal_check`).
 - `internal/adapters` & `plugins/`: Unity UPM build hook + IL2CPP/Obfuz audit (v0.2), Godot `EditorExportPlugin` + PCK/GDMaim audit + `ExternalWatermarkProvider` subprocess wrapper (v0.3).
 - `AGENTS.md` and expanded `docs/` specification suite (`docs/README.md`, cryptography, evidence, staging/Web UI API, dependencies/licensing, roadmap, ADR index & template).
+- `internal/core/protect`: non-destructive project asset scanner (`ScanProject`), JSON canary float before/after diff & simulated Level 2 `p_value` preview (`PreviewJSONDiff`), and batch protected directory/ZIP export (`ProtectPath`, `ProtectFilesToZip`) bundling `evidence_*.seal` and optional 20× heatmaps without modifying originals.
+- `internal/core/staging`: per-file byte-exact SHA-256 restore proof (`RestoredFileProof` / `verified_files`) returned on `stage restore`.
+- `internal/adapters` & `scripts/providers/blind_watermark_bridge.py`: PRD §7 toolchain inspector (`InspectToolchain` for 6 built-in Go libraries + Obfuz, GDMaim + Godot PCK AES-256, `blind_watermark`, Mist/Glaze), 256-bit Godot PCK key generator, `StyleShieldProvider` subprocess wrapper, and Python `blind_watermark` bridge.
+- CLI: added `gameseal protect`, `gameseal wrap` (guaranteed `defer` restore on build success or failure under `SanitizedEnv`), and `gameseal doctor`.
+- Web UI: redesigned into 5 plain-language indie-game workspaces (**Quick Protect & Export**, **4-Step Encrypted Release Pipeline**, **Hardening & Toolchain**, **Forensics & Vault**, **Settings & Logs**) with direct watermark PNG / 20× heatmap / canary JSON / batch ZIP / `.seal` downloads and full `zh-CN`/`en-US` copy.
 - Repository governance: Apache-2.0, NOTICE, DCO, Code of Conduct, Security policy, Governance.
 - CI (lint / unit / license isolation / secret scan / cross-build), E2E workflow, DCO check, clean-tree guard, pre-commit hooks.

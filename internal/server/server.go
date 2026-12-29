@@ -188,7 +188,14 @@ func (s *Server) routes() (http.Handler, error) {
 	api.HandleFunc("POST "+RouteWatermarkPreview, s.handleWatermarkPreview)
 	api.HandleFunc("GET "+RouteSeals, s.handleListSeals)
 	api.HandleFunc("POST "+RouteSealsInspect, s.handleInspectSeal)
+	api.HandleFunc("GET "+RouteSealsDownload, s.handleDownloadSeal)
 	api.HandleFunc("POST "+RouteForensicsVerify, s.handleForensicsVerify)
+	api.HandleFunc("GET "+RouteAssetsScan, s.handleAssetsScan)
+	api.HandleFunc("POST "+RouteAssetsPreviewJS, s.handlePreviewJSON)
+	api.HandleFunc("POST "+RouteAssetsProtect, s.handleProtectBatch)
+	api.HandleFunc("GET "+RouteToolchain, s.handleToolchain)
+	api.HandleFunc("POST "+RouteGodotPCKKey, s.handleGodotPCKKey)
+	api.HandleFunc("POST "+RouteBuildRun, s.handleRunConfiguredBuild)
 	api.HandleFunc("GET "+RouteLogs, s.handleGetLogs)
 	api.HandleFunc("DELETE "+RouteLogs, s.handleClearLogs)
 	api.HandleFunc("POST "+RouteClientLog, s.handleClientLog)
@@ -459,6 +466,7 @@ func (s *Server) handleAuditRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWatermarkPreview(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		RelPath     string  `json:"rel_path"`
 		ImageB64    string  `json:"image_b64"`
 		Filename    string  `json:"filename"`
 		Strength    float64 `json:"strength"`
@@ -473,7 +481,27 @@ func (s *Server) handleWatermarkPreview(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var srcImg image.Image
-	if body.UseSample || body.ImageB64 == "" {
+	if body.RelPath != "" {
+		abs, err := s.resolveInsideProject(body.RelPath)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "image file not found"})
+			return
+		}
+		var derr error
+		srcImg, _, derr = watermark.DecodeImage(bytes.NewReader(raw))
+		if derr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported image format: " + derr.Error()})
+			return
+		}
+		if body.Filename == "" {
+			body.Filename = body.RelPath
+		}
+	} else if body.UseSample || body.ImageB64 == "" {
 		srcImg = generateLabSampleTexture(256, 256)
 		if body.Filename == "" {
 			body.Filename = "sample_albedo.png"

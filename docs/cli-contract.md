@@ -36,11 +36,14 @@
 | --- | --- |
 | `gameseal version` | ✅ |
 | `gameseal init --project-id <id> [--engine unity\|godot\|generic]` | ✅ |
-| `gameseal stage apply / restore / status` | ✅ |
+| `gameseal protect <file-or-dir> -o <out-dir-or-zip> [--heatmap] [--build-id ...]` | ✅（非破坏性导出受保护资产 + 可选 20× 热力图 + `evidence.seal`，绝不改动源文件） |
+| `gameseal wrap [--build-id ...] [--commit ...] [--skip-audit] -- <cmd...>` | ✅（自动 `audit → stage apply → SanitizedEnv 运行构建命令 → 无论成败强制 stage restore`） |
+| `gameseal doctor` | ✅（检测 6 大内置库、4 大外部轮子就绪度与引擎加密打包清单） |
+| `gameseal stage apply / restore / status` | ✅（`restore` 输出逐文件 SHA-256 `verified_files` 核验证明） |
 | `gameseal audit <target>` | ✅ |
 | `gameseal verify <suspect> [--seal ...] [--report-html ...]` | ✅ |
 | `gameseal seal check <file>` / `inspect <file>` | ✅ |
-| `gameseal ui [--port <n>] [--no-open] [--log-file <path>]` | ✅（127.0.0.1 离线中/英双语 6 工作区前端 + 启动/报错日志 + 自动拉起浏览器） |
+| `gameseal ui [--port <n>] [--no-open] [--log-file <path>]` | ✅（127.0.0.1 离线中/英双语 5 工作区向导前端 + 资产导出 + 启动/报错日志） |
 | `gameseal mcp` | ✅（只读 stdio：`gameseal_status` / `audit` / `verify` / `seal_check`） |
 
 全局参数：`--json`、`-C/--dir <project>`。

@@ -772,6 +772,76 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   color: var(--danger);
 }
 
+/* Guided Step Cards & Asset Scanner */
+.step-card {
+  border-left: 3px solid var(--border-strong);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.step-card[data-state="active"] {
+  border-left-color: var(--accent);
+}
+
+.step-card[data-state="done"] {
+  border-left-color: var(--ok);
+}
+
+.step-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  flex-shrink: 0;
+}
+
+.step-card[data-state="active"] .step-badge {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.step-card[data-state="done"] .step-badge {
+  background: var(--ok);
+  color: #ffffff;
+}
+
+.asset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.code-block {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.checklist {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  line-height: 1.5;
+}
+
 @media (max-width: 960px) {
   .app-shell { grid-template-columns: 1fr; }
   .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--glass-border); }

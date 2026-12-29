@@ -54,11 +54,18 @@ GameSeal 通过 `//go:embed` 将零 CDN 离线前端（[webui/](../webui)）内�
 | `POST /api/v1/init` | ✅ 已实现 | 在未初始化目录内直接创建 `gameseal.yaml`、0600 `.gameseal.key` 并更新 `.gitignore` |
 | `GET / PUT /api/v1/config` | ✅ 已实现 | 读取、严格校验并写回 `gameseal.yaml` |
 | `POST /api/v1/staging/apply` | ✅ 已实现 | 触发 WAL 暂存注入并生成 `evidence_*.seal` |
-| `POST /api/v1/staging/restore` | ✅ 已实现 | 引擎崩溃后一键幂等回滚源工程（含人工修改冲突保护） |
+| `POST /api/v1/staging/restore` | ✅ 已实现 | 引擎崩溃后一键幂等回滚源工程（返回逐文件 SHA-256 `verified_files` 证明与人工修改冲突保护） |
 | `POST /api/v1/audit/run` | ✅ 已实现 | 扫描构建目录与 Unity/Godot 配置，返回 `high` / `warnings` / `passed` 三组明细 |
-| `POST /api/v1/lab/watermark-preview` | ✅ 已实现 | 预览 PSNR、模拟 JPEG/裁剪攻击盲提取结果与 20 倍差异热力图 |
+| `GET /api/v1/assets/scan` | ✅ 已实现 | 扫描工程资产并分类：可加盲水印贴图、4 层闸自动跳过贴图、可加金丝雀 JSON 配置表 |
+| `POST /api/v1/assets/preview-json` | ✅ 已实现 | 预览 JSON 浮点数微尾数前后精确 Diff、最大相对误差与模拟 AI 改键后 Level 2 `p_value` |
+| `POST /api/v1/assets/protect-batch` | ✅ 已实现 | 非破坏性批量处理整工程或拖拽资产并打包下载 `.zip`（含受保护资产、`evidence.seal` 与可选 20× 热力图） |
+| `POST /api/v1/lab/watermark-preview` | ✅ 已实现 | 支持按工程内 `rel_path`、上传图片或内置样本预览 PSNR、20× 热力图、抗攻击提取并提供水印成品下载 |
+| `GET /api/v1/toolchain` | ✅ 已实现 | 返回 6 大内置核心库、4 大 PRD §7 外部编排轮子就绪状态与引擎加密打包清单 |
+| `POST /api/v1/toolchain/godot-pck-key` | ✅ 已实现 | 在内存生成 256-bit（64 hex）Godot `.pck` AES-256 加密密钥与 `export_presets.cfg` 片段 |
+| `POST /api/v1/build/run` | ✅ 已实现 | 仅执行 `gameseal.yaml` 中已显式配置的 `build.command`（经 `SanitizedEnv` 剥离私钥） |
 | `GET /api/v1/seals` | ✅ 已实现 | 列出本地 `evidence_*.seal` 存证包及其公开校验与 RFC 3161 状态 |
 | `POST /api/v1/seals/inspect` | ✅ 已实现 | 解密查看指定存证包的资产与金丝雀明细 |
+| `GET /api/v1/seals/download?file=...` | ✅ 已实现 | 安全下载指定 `evidence_*.seal` 归档文件（禁止目录穿越） |
 | `POST /api/v1/forensics/verify` | ✅ 已实现 | 批量验证疑似抄袭图片/JSON，计算 Level 2 p-value 并导出离线 HTML 维权报告 |
 | `GET / DELETE /api/v1/logs` | ✅ 已实现 | 查看或清空内存启动/API/报错日志（同步持久化至系统 Cache 日志文件，自动脱敏私钥与令牌） |
 | `POST /api/v1/logs/client` | ✅ 已实现 | 记录前端未捕获异常至本地日志文件 |

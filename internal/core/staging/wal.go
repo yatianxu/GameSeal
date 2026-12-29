@@ -69,12 +69,21 @@ type ApplyResult struct {
 	Warnings        []string `json:"warnings,omitempty"`
 }
 
+// RestoredFileProof proves that a restored file matches its pre-stage SHA-256 byte-for-byte.
+type RestoredFileProof struct {
+	RelPath        string `json:"rel_path"`
+	OriginalSHA256 string `json:"original_sha256"`
+	RestoredSHA256 string `json:"restored_sha256"`
+	ByteExact      bool   `json:"byte_exact"`
+}
+
 // RestoreResult summarizes a `stage restore` run.
 type RestoreResult struct {
-	WasDirty  bool     `json:"was_dirty"`
-	Restored  int      `json:"restored"`
-	Unchanged int      `json:"unchanged"`
-	Conflicts []string `json:"conflicts"`
+	WasDirty      bool                `json:"was_dirty"`
+	Restored      int                 `json:"restored"`
+	Unchanged     int                 `json:"unchanged"`
+	Conflicts     []string            `json:"conflicts"`
+	VerifiedFiles []RestoredFileProof `json:"verified_files,omitempty"`
 }
 
 // Apply runs the default WAL staging pipeline.
@@ -455,6 +464,12 @@ func RestoreWithOptions(project string, force bool) (RestoreResult, error) {
 			curHash := sha256Hex(curBytes)
 			if curHash == entry.OriginalSHA256 {
 				res.Unchanged++
+				res.VerifiedFiles = append(res.VerifiedFiles, RestoredFileProof{
+					RelPath:        entry.RelPath,
+					OriginalSHA256: entry.OriginalSHA256,
+					RestoredSHA256: curHash,
+					ByteExact:      true,
+				})
 				continue
 			}
 			if curHash != entry.ProtectedSHA256 && !force {
@@ -473,6 +488,13 @@ func RestoreWithOptions(project string, force bool) (RestoreResult, error) {
 		if err := writeAtomic(abs, origBytes, mode); err != nil {
 			return res, err
 		}
+		restoredHash := sha256Hex(origBytes)
+		res.VerifiedFiles = append(res.VerifiedFiles, RestoredFileProof{
+			RelPath:        entry.RelPath,
+			OriginalSHA256: entry.OriginalSHA256,
+			RestoredSHA256: restoredHash,
+			ByteExact:      restoredHash == entry.OriginalSHA256,
+		})
 		res.Restored++
 	}
 
