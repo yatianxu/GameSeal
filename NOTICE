@@ -1,0 +1,18 @@
+GameSeal
+Copyright 2026 The GameSeal Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product statically links the following third-party Go modules, all under
+permissive licenses (MIT / BSD / Apache-2.0). No GPL/LGPL/AGPL code is linked
+into the GameSeal binary; such tools may only be invoked as external
+subprocesses through the Provider / Adapter interfaces.
+
+  - github.com/spf13/cobra        Apache-2.0
+  - github.com/spf13/pflag        BSD-3-Clause
+  - github.com/inconshreveable/mousetrap  Apache-2.0
+  - golang.org/x/crypto           BSD-3-Clause
+  - gopkg.in/yaml.v3              MIT / Apache-2.0
+
+"Unity" and "Godot" are trademarks of their respective owners. GameSeal is not
+affiliated with or endorsed by them.

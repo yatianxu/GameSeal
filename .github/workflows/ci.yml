@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CGO_ENABLED: "0"
+  # Keep any secret out of the test environment entirely.
+  GAMESEAL_SECRET: ""
+
+jobs:
+  guard:
+    name: Repo guard (secrets / headers / tidy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Content guard (keys, staging, evidence, large files)
+        run: bash scripts/check-secrets.sh
+      - name: SPDX headers
+        run: bash scripts/check-headers.sh
+      - name: go.mod / go.sum tidy
+        run: go mod tidy -diff
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./... && go vet -tags e2e ./test/e2e/...
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: latest
+
+  licenses:
+    name: License isolation (no GPL linked)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: bash scripts/check-licenses.sh
+      - name: Clean tree after license scan
+        run: bash scripts/check-clean-tree.sh
+
+  test:
+    name: Unit tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test (race on linux/macos)
+        env:
+          CGO_ENABLED: ${{ matrix.os == 'windows-latest' && '0' || '1' }}
+        run: |
+          race=""; [[ "$RUNNER_OS" != "Windows" ]] && race="-race"
+          go test $race -count=1 -coverprofile="$RUNNER_TEMP/coverage.txt" ./...
+      - name: Verify tests did not pollute the repo
+        run: bash scripts/check-clean-tree.sh
+      - name: Upload coverage
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: ${{ runner.temp }}/coverage.txt
+          retention-days: 7
+
+  build:
+    name: Cross build
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64, windows/arm64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build ${{ matrix.target }}
+        run: |
+          GOOS="${TARGET%/*}" GOARCH="${TARGET#*/}" \
+            go build -trimpath -ldflags "-s -w" -o "$RUNNER_TEMP/gameseal" ./cmd/gameseal
+          ls -lh "$RUNNER_TEMP/gameseal"
+        env:
+          TARGET: ${{ matrix.target }}
+      - run: bash scripts/check-clean-tree.sh

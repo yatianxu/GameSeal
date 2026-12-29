@@ -1,0 +1,37 @@
+name: DCO
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  dco:
+    name: DCO sign-off
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check every commit has Signed-off-by
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          fail=0
+          for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            author_email=$(git log -1 --format='%ae' "$c")
+            if ! git log -1 --format='%B' "$c" | grep -qiE "^Signed-off-by: .+ <.+@.+>"; then
+              echo "::error::commit $c ($(git log -1 --format='%s' "$c")) by $author_email lacks Signed-off-by"
+              fail=1
+            fi
+          done
+          if [ "$fail" = 1 ]; then
+            echo "Fix with: git rebase --signoff $BASE && git push --force-with-lease"
+            echo "See CONTRIBUTING.md §1 and the DCO file."
+            exit 1
+          fi
+          echo "All commits signed off."

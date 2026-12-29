@@ -1,0 +1,41 @@
+# ---- GameSeal secrets & runtime data (NEVER commit) ----
+.gameseal.key
+*.gameseal.key
+.gameseal-staging/
+evidence_*.seal
+*.seal
+*.tsr
+.env
+.env.*
+
+# ---- Build outputs ----
+/bin/
+/dist/
+/gameseal
+/gameseal.exe
+*.test
+*.out
+coverage*.txt
+coverage*.html
+
+# ---- Web UI ----
+webui/node_modules/
+webui/.vite/
+
+# ---- Engine plugin build junk ----
+plugins/unity/**/Library/
+plugins/unity/**/Temp/
+plugins/unity/**/Logs/
+plugins/godot/**/.godot/
+
+# ---- Editors / OS ----
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+.DS_Store
+Thumbs.db
+
+# ---- Scratch ----
+/tmp/
+*.log

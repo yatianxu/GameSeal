@@ -1,0 +1,40 @@
+name: 🐛 Bug report
+description: 报告缺陷（安全漏洞请走 SECURITY.md 私密通道）
+labels: [bug, triage]
+body:
+  - type: markdown
+    attributes:
+      value: "⚠️ **请勿粘贴私钥（gsk_v1_…）、GAMESEAL_SECRET、存证包内容或未发布的游戏素材。**"
+  - type: textarea
+    id: version
+    attributes:
+      label: 版本信息
+      description: "`gameseal version --json` 的输出"
+      render: json
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 模块
+      options: [cli, init/config, staging, watermark, canary, audit, evidence, web ui, mcp, unity plugin, godot plugin, other]
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统 / 引擎版本
+      placeholder: "Windows 11 / Unity 2022.3.20f1"
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 最小复现，附 `--json` 输出与退出码
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为 vs 实际行为
+    validations:
+      required: true

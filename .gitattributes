@@ -1,0 +1,21 @@
+* text=auto eol=lf
+
+*.go       text eol=lf diff=golang
+*.sh       text eol=lf
+*.md       text eol=lf
+*.yml      text eol=lf
+*.yaml     text eol=lf
+*.json     text eol=lf
+*.cs       text eol=lf
+*.gd       text eol=lf
+*.bat      text eol=crlf
+*.ps1      text eol=crlf
+
+# Binary assets: never diff / merge as text
+*.png      binary
+*.jpg      binary
+*.jpeg     binary
+*.webp     binary
+*.pdf      binary
+*.seal     binary
+*.tsr      binary

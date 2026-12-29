@@ -1,0 +1,13 @@
+# Reviewers are requested automatically. Security-critical paths need
+# Lead Maintainer review (see GOVERNANCE.md / CONTRIBUTING.md §3).
+*                                @yatianxu
+
+/internal/core/crypto/           @yatianxu
+/internal/core/evidence/         @yatianxu
+/internal/core/staging/          @yatianxu
+/internal/exitcode/              @yatianxu
+/scripts/                        @yatianxu
+/.github/                        @yatianxu
+/LICENSE                         @yatianxu
+/NOTICE                          @yatianxu
+/DCO                             @yatianxu

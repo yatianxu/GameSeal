@@ -1,0 +1,46 @@
+version: 2
+project_name: gameseal
+
+before:
+  hooks:
+    - go mod tidy -diff
+
+builds:
+  - id: gameseal
+    main: ./cmd/gameseal
+    binary: gameseal
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w
+      - -X github.com/yatianxu/GameSeal/internal/cli.Version={{.Version}}
+      - -X github.com/yatianxu/GameSeal/internal/cli.Commit={{.ShortCommit}}
+      - -X github.com/yatianxu/GameSeal/internal/cli.Date={{.Date}}
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, NOTICE, README.md, CHANGELOG.md]
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+changelog:
+  use: github
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\(.+\))??!?:.+$'
+    - title: Bug fixes
+      regexp: '^.*?fix(\(.+\))??!?:.+$'
+    - title: Others
+  filters:
+    exclude: ['^docs:', '^test:', '^ci:', '^chore:']
+
+release:
+  draft: true
+  prerelease: auto
