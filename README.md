@@ -13,7 +13,7 @@ GameSeal 不靠"提示词"让抄袭者的 AI 停手，而是用两道硬防线�
 2. **事后取证**：构建期注入**密钥驱动**的频域盲水印与 JSON 数据金丝雀，留存带时间戳的 `evidence.seal`，被抄后可无原图提取、统计举证。
 
 > [!WARNING]
-> 项目处于 **v0.1 开发早期**。当前可用：`init`、`stage status`、`version`；其余子命令为已规划的骨架，调用会返回退出码 `1`。
+> 项目处于 **v0.1 开发早期**。当前可用：`init`、`stage status`、`seal check/inspect`、`ui`（安全骨架）、`mcp`（只读骨架）、`version`；其余子命令为已规划骨架，调用会返回退出码 `1`。
 
 ## 架构：单核三壳
 
@@ -22,20 +22,20 @@ GameSeal 不靠"提示词"让抄袭者的 AI 停手，而是用两道硬防线�
                  │  CLI  │  本地 Web UI (127.0.0.1)  │  Unity / Godot 插件  │  AI Skill / MCP │
                  └───────────────────────┬────────────────────────────┘
                                          ▼
-       internal/core:  crypto · watermark · canary · audit · evidence · staging
+       internal/core:  crypto · assets · watermark · canary · audit · evidence · staging
 ```
 
 | 目录 | 职责 |
 | --- | --- |
 | [`cmd/gameseal`](cmd/gameseal) | 单二进制入口 |
-| [`internal/core`](internal/core) | 全部算法：HKDF 派生、DCT 盲水印、金丝雀、泄漏审计、存证包、WAL Staging |
+| [`internal/core`](internal/core) | 全部算法：HKDF/ChaCha20、Glob 匹配、DCT 盲水印、金丝雀、泄漏审计、存证包、WAL Staging |
 | [`internal/cli`](internal/cli) · [`server`](internal/server) · [`mcp`](internal/mcp) | 三种外壳的后端 |
-| [`internal/adapters`](internal/adapters) | Unity / Godot 外部工具编排（子进程，许可证隔离） |
-| [`webui/`](webui) · [`plugins/`](plugins) · [`ai/`](ai) | 前端、引擎插件、AI 技能 |
-| [`test/e2e`](test/e2e) | 黑盒端到端测试 |
-| [`docs/`](docs) | 设计文档、ADR、契约说明 |
+| [`internal/adapters`](internal/adapters) | Unity / Godot 外部工具编排（子进程，许可证与环境变量隔离） |
+| [`webui/`](webui) · [`plugins/`](plugins) · [`ai/`](ai) | `//go:embed` 离线前端、引擎插件、AI 技能 |
+| [`test/e2e`](test/e2e) | 黑盒端到端测试与只读夹具 |
+| [`docs/`](docs/README.md) | 文档中心：设计文档、算法规范、存证格式、API、路线图、ADR |
 
-详见 [docs/architecture.md](docs/architecture.md) 与设计文档 [docs/design/GameSeal_Design_v0.1.pdf](docs/design/GameSeal_Design_v0.1.pdf)。
+详见 [docs/README.md](docs/README.md) 与设计文档 [docs/design/GameSeal_Design_v0.1.pdf](docs/design/GameSeal_Design_v0.1.pdf)。
 
 ## 快速开始
 
@@ -62,9 +62,11 @@ CI 中通过环境变量注入私钥：`GAMESEAL_SECRET=gsk_v1_…`（使用 CI 
 | v0.3 多引擎 | Godot EditorExportPlugin、外部水印 Provider |
 | v1.0 全资产取证 | 音频水印、3D Mesh 指纹、批量比对与维权报告 |
 
+详见 [docs/roadmap.md](docs/roadmap.md)。
+
 ## 参与贡献
 
-欢迎 PR！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)（DCO 签名、架构红线、测试卫生）与 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+欢迎 PR！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)（DCO 签名、架构红线、测试卫生）、[AGENTS.md](AGENTS.md)（AI 编码代理规范）与 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
 ```bash
 make hooks   # 安装防私钥泄漏 / DCO 钩子

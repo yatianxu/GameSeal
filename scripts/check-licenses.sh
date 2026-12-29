@@ -16,7 +16,7 @@ SELF="github.com/yatianxu/GameSeal"
 go mod download
 
 mods=$(for os in linux darwin windows; do
-  GOOS=$os go list -deps -f '{{with .Module}}{{.Path}}{{"\t"}}{{.Dir}}{{end}}' ./cmd/gameseal
+  GOOS=$os go list -deps -f '{{with .Module}}{{.Path}}{{"\t"}}{{.Dir}}{{end}}' ./...
 done | sort -u)
 
 fail=0

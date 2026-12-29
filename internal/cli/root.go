@@ -6,16 +6,25 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/yatianxu/GameSeal/internal/config"
+	"github.com/yatianxu/GameSeal/internal/core/crypto"
+	"github.com/yatianxu/GameSeal/internal/core/evidence"
 	"github.com/yatianxu/GameSeal/internal/core/staging"
 	"github.com/yatianxu/GameSeal/internal/exitcode"
+	gsmcp "github.com/yatianxu/GameSeal/internal/mcp"
+	"github.com/yatianxu/GameSeal/internal/server"
 )
 
 // Build metadata, injected via -ldflags at release time.
@@ -53,7 +62,7 @@ func Execute(args []string, stdout, stderr io.Writer) int {
 	root.PersistentFlags().StringVarP(&g.dir, "dir", "C", ".", "project directory")
 
 	wrap := func(name string, fn runFunc) func(*cobra.Command, []string) error {
-		return func(cmd *cobra.Command, args []string) error {
+		return func(_ *cobra.Command, args []string) error {
 			start := time.Now()
 			res, err := fn(g, args)
 			code = exitcode.Of(err)
@@ -86,13 +95,13 @@ func Execute(args []string, stdout, stderr io.Writer) int {
 
 	root.AddCommand(
 		versionCmd(wrap),
-		initCmd(g, wrap),
+		initCmd(wrap),
 		stageCmd(wrap),
 		notYet(wrap, "audit <target>", "Scan build artifacts and engine settings for leaks", "v0.1"),
 		notYet(wrap, "verify <suspect>", "Extract watermarks / canaries from suspect files and report", "v0.1"),
 		sealCmd(wrap),
-		notYet(wrap, "ui", "Start the offline local Web UI on 127.0.0.1", "v0.1"),
-		notYet(wrap, "mcp", "Start the read-only audit stdio MCP server", "v0.2"),
+		uiCmd(stdout, wrap),
+		mcpCmd(wrap),
 	)
 
 	root.SetArgs(args)
@@ -120,7 +129,7 @@ func versionCmd(wrap wrapper) *cobra.Command {
 	}
 }
 
-func initCmd(g *globals, wrap wrapper) *cobra.Command {
+func initCmd(wrap wrapper) *cobra.Command {
 	var projectID, engine string
 	c := &cobra.Command{
 		Use:   "init",
@@ -140,7 +149,6 @@ func initCmd(g *globals, wrap wrapper) *cobra.Command {
 	}
 	c.Flags().StringVar(&projectID, "project-id", "", "stable project identifier (e.g. my-game)")
 	c.Flags().StringVar(&engine, "engine", "generic", "unity | godot | generic")
-	_ = g
 	return c
 }
 
@@ -173,10 +181,129 @@ func stageCmd(wrap wrapper) *cobra.Command {
 func sealCmd(wrap wrapper) *cobra.Command {
 	c := &cobra.Command{Use: "seal", Short: "Inspect or verify evidence.seal packages"}
 	c.AddCommand(
-		notYet(wrap, "inspect <file>", "Decrypt and show evidence details", "v0.1"),
-		notYet(wrap, "check <file>", "Verify AEAD integrity and RFC 3161 token offline", "v0.1"),
+		&cobra.Command{
+			Use:   "inspect <file>",
+			Short: "Decrypt and show evidence.seal details using the local key",
+			Args:  cobra.ExactArgs(1),
+			RunE: wrap("seal inspect", func(g *globals, args []string) (result, error) {
+				env, err := readSealFile(args[0])
+				if err != nil {
+					return result{}, err
+				}
+				mk, err := config.LoadKey(g.dir)
+				if err != nil {
+					return result{}, err
+				}
+				kSeal, err := mk.Derive(env.ProjectID, crypto.PurposeSeal)
+				if err != nil {
+					return result{}, err
+				}
+				payload, err := env.Open(kSeal)
+				if err != nil {
+					return result{}, err
+				}
+				data := map[string]any{
+					"project_id":  env.ProjectID,
+					"build_id":    env.BuildID,
+					"created_at":  env.CreatedAt,
+					"seal_sha256": env.SealSHA256,
+					"payload":     payload,
+				}
+				human := fmt.Sprintf("seal %s (%s @ %s): %d assets, sha256=%s",
+					env.BuildID, env.ProjectID, env.CreatedAt, len(payload.Assets), env.SealSHA256)
+				return result{data: data, human: human}, nil
+			}),
+		},
+		&cobra.Command{
+			Use:   "check <file>",
+			Short: "Verify seal_sha256 offline (and AEAD integrity when the local key is present)",
+			Args:  cobra.ExactArgs(1),
+			RunE: wrap("seal check", func(g *globals, args []string) (result, error) {
+				env, err := readSealFile(args[0])
+				if err != nil {
+					return result{}, err
+				}
+				if err := env.VerifyPublic(); err != nil {
+					return result{}, err
+				}
+				aeadVerified := false
+				if mk, err := config.LoadKey(g.dir); err == nil {
+					kSeal, derr := mk.Derive(env.ProjectID, crypto.PurposeSeal)
+					if derr != nil {
+						return result{}, derr
+					}
+					if _, oerr := env.Open(kSeal); oerr != nil {
+						return result{}, oerr
+					}
+					aeadVerified = true
+				}
+				data := map[string]any{
+					"project_id":    env.ProjectID,
+					"build_id":      env.BuildID,
+					"created_at":    env.CreatedAt,
+					"seal_sha256":   env.SealSHA256,
+					"public_ok":     true,
+					"aead_verified": aeadVerified,
+					"has_rfc3161":   env.RFC3161TSRB64 != "",
+				}
+				human := fmt.Sprintf("seal check OK (public=true aead=%v sha256=%s)", aeadVerified, env.SealSHA256)
+				return result{data: data, human: human}, nil
+			}),
+		},
 	)
 	return c
+}
+
+func readSealFile(path string) (evidence.Envelope, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return evidence.Envelope{}, exitcode.New(exitcode.Usage, err)
+	}
+	var env evidence.Envelope
+	if err := json.Unmarshal(b, &env); err != nil {
+		return evidence.Envelope{}, exitcode.New(exitcode.Usage, fmt.Errorf("parse evidence.seal: %w", err))
+	}
+	return env, nil
+}
+
+func uiCmd(stdout io.Writer, wrap wrapper) *cobra.Command {
+	return &cobra.Command{
+		Use:   "ui",
+		Short: "Start the offline local Web UI on 127.0.0.1",
+		Args:  cobra.NoArgs,
+		RunE: wrap("ui", func(g *globals, _ []string) (result, error) {
+			srv, err := server.New(g.dir)
+			if err != nil {
+				return result{}, err
+			}
+			fmt.Fprintf(stdout, "GameSeal Web UI listening at %s\nPress Ctrl+C to stop.\n", srv.SessionURL())
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			errCh := make(chan error, 1)
+			go func() { errCh <- srv.Serve() }()
+
+			select {
+			case <-ctx.Done():
+				shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				return result{}, srv.Shutdown(shutCtx)
+			case err := <-errCh:
+				return result{}, err
+			}
+		}),
+	}
+}
+
+func mcpCmd(wrap wrapper) *cobra.Command {
+	return &cobra.Command{
+		Use:   "mcp",
+		Short: "Start the read-only audit stdio MCP server",
+		Args:  cobra.NoArgs,
+		RunE: wrap("mcp", func(g *globals, _ []string) (result, error) {
+			return result{}, gsmcp.ServeStdio(g.dir, Version)
+		}),
+	}
 }
 
 func notYet(wrap wrapper, use, short, phase string) *cobra.Command {

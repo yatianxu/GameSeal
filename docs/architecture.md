@@ -15,21 +15,28 @@ flowchart TD
     cli --> mcp
     subgraph core["internal/core"]
         crypto
+        assets
         watermark --> crypto
         canary --> crypto
+        canary --> watermark
         evidence --> crypto
+        evidence --> canary
         staging --> watermark
         staging --> canary
         staging --> evidence
-        audit
+        staging --> assets
+        audit --> assets
     end
-    core --> config["internal/config"]
+    config["internal/config"] --> assets
+    config --> crypto
+    core --> config
     core --> exitcode["internal/exitcode"]
 ```
 
 - `internal/core/**` **不得** import `cli` / `server` / `mcp` / `adapters`。
 - 外壳只做参数解析、序列化与展示。
-- 外部重型工具（Obfuz、GDMaim、blind_watermark、Mist/Glaze）只能通过 `adapters` 以**子进程**调用。
+- 外部重型工具（Obfuz、GDMaim、blind_watermark、Mist/Glaze）只能通过 `adapters` 以**子进程**调用，并通过 `adapters.SanitizedEnv` 剥离 `GAMESEAL_SECRET`。
+- 延伸文档：[密码学与盲水印](cryptography-and-forensics.md) · [存证包格式](evidence-format.md) · [Staging 与 Web UI API](staging-and-webui-api.md) · [依赖与许可证隔离](dependencies-and-licensing.md)。
 
 ## 密钥派生
 

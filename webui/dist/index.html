@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GameSeal — Offline Local Console</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem auto; max-width: 720px; line-height: 1.6; color: #111; }
+    code, pre { background: #f4f4f5; padding: 0.15rem 0.4rem; border-radius: 4px; }
+    pre { padding: 1rem; overflow-x: auto; }
+    .badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px; background: #e0f2fe; color: #075985; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>GameSeal <span class="badge">Offline Local UI · v0.1 Skeleton</span></h1>
+  <p>Bound strictly to <code>127.0.0.1</code> with one-time session token authentication. No external network assets are loaded.</p>
+  <h2>Project Status (<code>GET /api/v1/status</code>)</h2>
+  <pre id="status">Loading…</pre>
+  <script>
+    (async () => {
+      const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
+      const token = hash.get("token") || "";
+      if (token) history.replaceState(null, "", location.pathname);
+      const out = document.getElementById("status");
+      if (!token) { out.textContent = "Missing #token in URL. Launch via `gameseal ui`."; return; }
+      try {
+        const res = await fetch("/api/v1/status", { headers: { "X-GameSeal-Token": token } });
+        out.textContent = JSON.stringify(await res.json(), null, 2);
+      } catch (err) {
+        out.textContent = String(err);
+      }
+    })();
+  </script>
+</body>
+</html>

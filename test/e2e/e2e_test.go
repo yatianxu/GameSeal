@@ -30,6 +30,10 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/yatianxu/GameSeal/internal/core/crypto"
+	"github.com/yatianxu/GameSeal/internal/core/evidence"
 )
 
 var bin string
@@ -222,6 +226,62 @@ func TestSourceTreeUntouched(t *testing.T) {
 	after, _ := hashTree(dir)
 	if before != after {
 		t.Fatal("read-only commands modified the project tree")
+	}
+}
+
+func TestSealCheckAndInspect(t *testing.T) {
+	dir := t.TempDir()
+	mk, err := crypto.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kSeal, err := mk.Derive("e2e-seal-proj", crypto.PurposeSeal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealEnv, err := evidence.Seal(kSeal, "e2e-seal-proj", "b-001", time.Now().UTC(), evidence.Payload{
+		GitCommit:      "abc1234",
+		KeyFingerprint: mk.Fingerprint(),
+		BuildTag:       9,
+		Assets: []evidence.AssetRecord{{
+			RelPath:  "Assets/hero.png",
+			AssetTag: 1,
+			Provider: "builtin-dct",
+		}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealPath := filepath.Join(dir, "evidence_b-001.seal")
+	b, _ := json.MarshalIndent(sealEnv, "", "  ")
+	if err := os.WriteFile(sealPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Public check without key must succeed (public_ok=true, aead_verified=false).
+	env, code, out := run(t, dir, nil, "seal", "check", sealPath)
+	if code != 0 || !env.OK || !strings.Contains(out, `"public_ok": true`) || !strings.Contains(out, `"aead_verified": false`) {
+		t.Fatalf("public seal check failed: code=%d out=%s", code, out)
+	}
+
+	// Inspect without key must fail with exit code 3 (Key).
+	_, code, _ = run(t, dir, nil, "seal", "inspect", sealPath)
+	if code != 3 {
+		t.Fatalf("inspect without key: want exit 3, got %d", code)
+	}
+
+	// Check & inspect with GAMESEAL_SECRET must verify AEAD and never leak raw key.
+	secretEnv := []string{"GAMESEAL_SECRET=" + mk.Encode()}
+	env, code, out = run(t, dir, secretEnv, "seal", "check", sealPath)
+	if code != 0 || !env.OK || !strings.Contains(out, `"aead_verified": true`) {
+		t.Fatalf("AEAD seal check failed: code=%d out=%s", code, out)
+	}
+	env, code, out = run(t, dir, secretEnv, "seal", "inspect", sealPath)
+	if code != 0 || !env.OK || !strings.Contains(out, "Assets/hero.png") {
+		t.Fatalf("seal inspect failed: code=%d out=%s", code, out)
+	}
+	if strings.Contains(out, "gsk_v1_") {
+		t.Fatalf("seal inspect leaked raw key: %s", out)
 	}
 }
 

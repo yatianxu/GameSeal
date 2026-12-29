@@ -15,6 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/yatianxu/GameSeal/internal/core/assets"
 	"github.com/yatianxu/GameSeal/internal/core/crypto"
 	"github.com/yatianxu/GameSeal/internal/exitcode"
 )
@@ -96,6 +97,9 @@ func (c Config) Validate() error {
 	}
 	if c.Watermark.MinPSNR < 30 || c.Watermark.MinPSNR > 60 {
 		errs = append(errs, "watermark.min_psnr must be within [30,60]")
+	}
+	if _, err := assets.NewMatcher(c.Assets.Include, c.Assets.Exclude); err != nil {
+		errs = append(errs, err.Error())
 	}
 	if len(errs) > 0 {
 		return exitcode.New(exitcode.Usage, errors.New("invalid config: "+strings.Join(errs, "; ")))
