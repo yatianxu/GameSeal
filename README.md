@@ -32,6 +32,14 @@ make build          # 输出 ./bin/gameseal（内嵌完整离线 Web UI，约 13
 
 > 或从 [GitHub Releases](https://github.com/yatianxu/GameSeal/releases) 下载对应平台单文件压缩包（Linux / macOS / Windows，amd64 / arm64）。
 
+### 一键体验完整闭环（零污染临时沙盒）
+
+无论在本地电脑还是远程 Linux / SSH 终端，都可以直接运行以下命令，2 秒内完整验证 `init → stage apply → 模拟 JPEG+裁剪+AI 改键抄袭 → stage restore 零污染校验 → verify 2/2 命中 + HTML 报告 → seal check/inspect → audit 退出码 10`：
+
+```bash
+bash scripts/demo-closed-loop.sh
+```
+
 ---
 
 ## 快速使用指南
